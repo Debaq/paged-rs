@@ -1,0 +1,9 @@
+# Rust / Tauri
+/src-tauri/target/
+target/
+
+# Node
+node_modules/
+
+# OS
+.DS_Store

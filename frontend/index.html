@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>paged-rs · banco de pruebas</title>
+    <style>
+      :root { color-scheme: light; }
+      * { box-sizing: border-box; }
+      body { margin: 0; font-family: system-ui, sans-serif; background: #2b2b30; color: #e8e8ea; display: flex; height: 100vh; }
+      #panel { order: 2; width: 300px; padding: 14px; background: #1f1f23; border-left: 1px solid #000; overflow-y: auto; }
+      #stage { order: 1; }
+      #nav { order: 0; width: 172px; padding: 12px 10px; background: #18181c; border-right: 1px solid #000; overflow-y: auto; font-size: 12px; }
+      .navtabs { display: flex; gap: 4px; margin-bottom: 10px; }
+      .navtab { flex: 1; padding: 5px 4px; font-size: 11px; border: 1px solid #444; border-radius: 5px; background: #2b2b30; color: #aab; cursor: pointer; }
+      .navtab.active { background: #4682b4; border-color: #6aa6da; color: #fff; font-weight: 600; }
+      .navimg { display: block; width: 100%; text-align: left; border: 1px solid #333; border-radius: 6px; background: #222226; color: #cdd6e0; cursor: pointer; padding: 5px; margin: 6px 0; }
+      .navimg:hover { border-color: #6aa6da; }
+      .navimg img { width: 100%; display: block; border-radius: 3px; margin-bottom: 4px; background: #fff; }
+      .navimg .box { width: 100%; height: 70px; border-radius: 3px; margin-bottom: 4px; background: #4682b4; }
+      .navimg .meta { font-size: 10px; color: #9aa3ad; }
+      .navchap { font-size: 12px; color: #cdd6e0; margin: 10px 0 3px; font-weight: 600; }
+      .navpage { display: block; width: 100%; text-align: left; font-size: 11px; padding: 3px 8px; margin: 1px 0; border: 0; border-radius: 4px; background: transparent; color: #9aa3ad; cursor: pointer; }
+      .navpage:hover { background: #2b2b30; color: #fff; }
+      .navpage.img { color: #6aa6da; }
+      .navpage.blank { color: #b08; font-style: italic; }
+      h1 { font-size: 14px; margin: 0 0 4px; }
+      h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: #8a8a93; margin: 15px 0 6px; border-top: 1px solid #333; padding-top: 10px; }
+      .row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+      button { flex: 1; padding: 7px 6px; font-size: 12px; border: 1px solid #444; border-radius: 6px; background: #34343a; color: #fff; cursor: pointer; }
+      button:hover { background: #45454d; }
+      button.active { background: #4682b4; border-color: #6aa6da; font-weight: 600; }
+      #grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+      #grid button { aspect-ratio: 1.5; }
+      label { display: flex; align-items: center; justify-content: space-between; font-size: 12px; margin: 6px 0; gap: 8px; }
+      input[type="number"], select, input[type="text"] { width: 96px; padding: 5px; border-radius: 5px; border: 1px solid #444; background: #2b2b30; color: #fff; font-size: 12px; }
+      input[type="text"] { width: 100%; margin-top: 2px; }
+      input[type="color"] { width: 40px; height: 26px; padding: 0; border: 1px solid #444; border-radius: 5px; background: #2b2b30; }
+      select.sm { width: 88px; }
+      #swap_lock { flex: 0 0 40px; }
+      .lockwrap label { flex: 1; }
+      .bandrow { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 5px; margin: 4px 0; }
+      #info { font-size: 11px; color: #9ad; margin-top: 14px; white-space: pre-wrap; line-height: 1.5; }
+      .hint { font-size: 10px; color: #777; margin-top: 4px; }
+      #stage { flex: 1; overflow: auto; padding: 18px; }
+      .page { margin: 0 auto 22px; max-width: 580px; }
+      .page .cap { font-size: 11px; color: #b8b8c0; margin-bottom: 5px; }
+      .page.imgpage .cap { color: #6aa6da; font-weight: 600; }
+      .page.blank .cap { color: #c98; }
+      .page img { width: 100%; background: #fff; box-shadow: 0 6px 30px rgba(0,0,0,.5); display: block; }
+    </style>
+  </head>
+  <body>
+    <div id="nav">
+      <div class="navtabs">
+        <button id="tab_index" class="navtab active">Índice</button>
+        <button id="tab_images" class="navtab">Imágenes</button>
+      </div>
+      <div id="nav_index"></div>
+      <div id="nav_images" style="display:none"></div>
+    </div>
+    <div id="panel">
+      <h1>paged-rs · banco</h1>
+      <div class="hint">Harness de prueba. Varios insertos por página; los controles editan el inserto SELECCIONADO.</div>
+
+      <h2>Insertos</h2>
+      <div id="ins_list"></div>
+      <div class="row" style="margin-top:6px">
+        <button id="ins_add">+ añadir</button>
+        <button id="ins_del">− quitar</button>
+      </div>
+      <label>página del inserto <input type="number" id="ins_page" value="1" min="1" step="1" /></label>
+      <div class="hint">Un inserto nuevo nace con los defaults del documento (swap, marco, flujo, silueta): solo eliges página + modo/posición/tamaño.</div>
+
+      <h2>Modo imagen (inserto sel.)</h2>
+      <div class="row" id="modes">
+        <button data-mode="box">Caja</button>
+        <button data-mode="block">Bloque</button>
+        <button data-mode="bleed">Sangre</button>
+      </div>
+      <div class="row" style="margin-top:6px">
+        <button data-mode="full_page">Página</button>
+        <button data-mode="page_bleed">Pág sangre</button>
+      </div>
+
+      <h2>Silueta (alfa)</h2>
+      <div class="row" id="sil_on">
+        <button data-sil="false">Off</button>
+        <button data-sil="true">On</button>
+      </div>
+      <label>PNG
+        <select id="sil_src">
+          <option value="9d46313a-9bca-4ce8-8719-3ce550918f78.png">anciano</option>
+          <option value="e785d71c-6a99-4dad-8819-03be096f8ab7.png">demonio (entrantes)</option>
+          <option value="cfbbfce4-d28c-4823-8fcc-1e6b5a42383d.png">mujer</option>
+          <option value="12bdde40-cd1b-44c5-9f40-78704f81ac13.png">soldado</option>
+          <option value="872c0175-4a51-40eb-a964-da276f37d9a3.png">foto (sin alfa)</option>
+        </select>
+      </label>
+      <div class="row" id="sil_mode" style="margin-top:6px">
+        <button data-silmode="b">B (escalera)</button>
+        <button data-silmode="a">A (polígono)</button>
+      </div>
+      <label>umbral <input type="number" id="sil_threshold" value="128" min="0" max="255" step="8" /></label>
+      <label>epsilon (A) <input type="number" id="sil_eps" value="2" step="0.5" min="0" /></label>
+      <div class="row" id="sil_infil" style="margin-top:6px">
+        <button data-infil="false">Casco macizo</button>
+        <button data-infil="true">Infiltrar</button>
+      </div>
+      <label>lado bloqueado
+        <select id="sil_block">
+          <option value="auto">auto</option>
+          <option value="left">izquierda</option>
+          <option value="right">derecha</option>
+          <option value="none">ninguno</option>
+        </select>
+      </label>
+      <div class="hint">Casco = bloque macizo (default, sin náufragos). Infiltrar = texto entre entrantes. Lado bloqueado rellena la bahía hasta el margen.</div>
+
+      <h2>Posición (1-9)</h2>
+      <div id="grid">
+        <button data-pos="1">1</button><button data-pos="2">2</button><button data-pos="3">3</button>
+        <button data-pos="4">4</button><button data-pos="5">5</button><button data-pos="6">6</button>
+        <button data-pos="7">7</button><button data-pos="8">8</button><button data-pos="9">9</button>
+      </div>
+
+      <h2>Folios</h2>
+      <div class="row" id="folio_on">
+        <button data-folio="false">Off</button>
+        <button data-folio="true">On</button>
+      </div>
+      <label>alto header <input type="number" id="header_h" value="38" step="2" min="0" /></label>
+      <label>alto footer <input type="number" id="footer_h" value="34" step="2" min="0" /></label>
+      <label>nº inicio <input type="number" id="number_start" value="1" step="1" /></label>
+      <input type="text" id="book_title" value="Tipografía del Hueco" />
+      <input type="text" id="author" value="N. Maquetador" />
+      <input type="text" id="fixed_text" placeholder="texto fijo" value="" />
+
+      <div class="hint" style="margin-top:8px">Header — izq · centro · der</div>
+      <div class="bandrow" id="hdr_fields"></div>
+      <div class="row"><button id="hdr_mirror" data-on="false">espejo (ext/int)</button></div>
+
+      <div class="hint" style="margin-top:8px">Footer — izq · centro · der</div>
+      <div class="bandrow" id="ftr_fields"></div>
+      <div class="row"><button id="ftr_mirror" data-on="true">espejo (ext/int)</button></div>
+
+      <div class="row" style="margin-top:8px"><button id="recto" data-on="false">cap. en recto (blancos)</button></div>
+      <div class="row" style="margin-top:6px"><button id="hide_h" data-on="true">1ª pág cap. sin header</button></div>
+      <div class="row" style="margin-top:6px"><button id="hide_f" data-on="false">1ª pág cap. sin footer</button></div>
+
+      <h2>Apertura de capítulo</h2>
+      <div class="row" id="open_on">
+        <button data-open="false">Off</button>
+        <button data-open="true">On</button>
+      </div>
+      <label>sink <input type="number" id="op_sink" value="10" step="10" min="0" /></label>
+      <label>gap rótulo→cuerpo <input type="number" id="op_gap" value="22" step="2" min="0" /></label>
+      <div class="row"><button id="op_folio" data-on="true">folio en apertura</button></div>
+
+      <div class="hint" style="margin-top:8px">Capital</div>
+      <div class="row" id="cap_on">
+        <button data-cap-on="false">Off</button>
+        <button data-cap-on="true">On</button>
+      </div>
+      <div class="row" id="cap_align" style="margin-top:6px">
+        <button data-capalign="drop">Drop</button>
+        <button data-capalign="hanging">Colgante</button>
+      </div>
+      <label>líneas <input type="number" id="cap_lines" value="3" step="1" min="1" /></label>
+      <label>tamaño <input type="number" id="cap_size" value="64" step="2" min="8" /></label>
+      <label>gutter <input type="number" id="cap_gutter" value="10" step="2" min="0" /></label>
+      <label>versalitas
+        <select id="cap_scaps">
+          <option value="none">no</option>
+          <option value="word">1ª palabra</option>
+          <option value="line">1ª línea</option>
+        </select>
+      </label>
+
+      <div class="hint" style="margin-top:8px">Rótulo — 3 elementos (tipo · tamaño · estilo · alineación)</div>
+      <div id="rotulo_rows"></div>
+      <label>etiqueta <input type="text" id="op_label" value="Capítulo" /></label>
+
+      <h2>Marco</h2>
+      <label>filete
+        <select id="frame_style">
+          <option value="none">ninguno</option>
+          <option value="single">simple</option>
+          <option value="double_rule">doble regla</option>
+          <option value="scotch">scotch</option>
+          <option value="triple">triple</option>
+          <option value="mitre">inglete</option>
+          <option value="brackets">esquinas L</option>
+        </select>
+      </label>
+      <label>offset <input type="number" id="f_offset" value="8" step="1" min="0" /></label>
+      <label>fino <input type="number" id="f_thin" value="1.5" step="0.5" min="0.5" /></label>
+      <label>grueso <input type="number" id="f_thick" value="4" step="0.5" min="0.5" /></label>
+      <label>separación <input type="number" id="f_sep" value="3" step="1" min="0" /></label>
+      <label>largo L <input type="number" id="f_bracket" value="42" step="2" min="4" /></label>
+      <label>color <input type="color" id="f_color" value="#23232a" /></label>
+      <div class="row"><button id="f_thick_outside" data-on="true">gruesa afuera</button></div>
+
+      <h2>Swap / gutter (px)</h2>
+      <div class="row lockwrap">
+        <label>H <input type="number" id="swap_x" value="16" step="2" min="0" /></label>
+        <button id="swap_lock" title="vincular">🔒</button>
+        <label>V <input type="number" id="swap_y" value="16" step="2" min="0" /></label>
+      </div>
+
+      <h2>Caption (página completa)</h2>
+      <div class="row" id="cap">
+        <button data-cap="none">No</button>
+        <button data-cap="top">Arriba</button>
+        <button data-cap="bottom">Abajo</button>
+      </div>
+      <input type="text" id="caption_text" value="Figura 1 — paralelepípedo en Constantinopla." />
+
+      <h2>Flujo del hueco (centro)</h2>
+      <div class="row" id="split">
+        <button data-split="false">Interrumpido</button>
+        <button data-split="true">Columnas</button>
+      </div>
+      <div class="hint">Interrumpido = un renglón cruza el hueco. Columnas = toda la izquierda y luego la derecha.</div>
+
+      <h2>Tipografía</h2>
+      <div class="row" id="just">
+        <button data-just="false">Izquierda</button>
+        <button data-just="true">Justificado</button>
+      </div>
+      <div class="row" id="hyph" style="margin-top:6px">
+        <button data-hyph="false">Sin guion</button>
+        <button data-hyph="true">Guionado</button>
+      </div>
+      <div class="row" id="wid" style="margin-top:6px">
+        <button data-wid="false">Viudas ok</button>
+        <button data-wid="true">Anti-viudas</button>
+      </div>
+      <div class="hint">Guionado por idioma del capítulo (es/en). Cap. III va en inglés. Imagen pos 5 → segmentos estrechos donde más ayuda.</div>
+
+      <h2>Dimensiones imagen</h2>
+      <label>ancho <input type="number" id="img_w" value="240" step="10" /></label>
+      <label>alto <input type="number" id="img_h" value="180" step="10" /></label>
+      <label>pad x <input type="number" id="pad_x" value="0" step="5" /></label>
+      <label>pad y <input type="number" id="pad_y" value="0" step="5" /></label>
+
+      <h2>Depuración</h2>
+      <div class="row" id="debug">
+        <button data-debug="false">Limpio</button>
+        <button data-debug="true">Debug</button>
+      </div>
+
+      <div id="info">…</div>
+    </div>
+    <div id="stage"></div>
+    <script src="main.js"></script>
+  </body>
+</html>

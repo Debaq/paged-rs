@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"Capacidad base: la ventana principal puede usar el IPC del core.","local":true,"windows":["main"],"permissions":["core:default"]}}

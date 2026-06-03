@@ -1,0 +1,251 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+//! Spike paged-rs: flujo de texto con imagen anclada y hueco que el texto rodea.
+//! Un comando `render_document` recibe la especificación completa (`ImageSpec`) +
+//! opciones (marco, caption, justificación, debug, multipágina) y devuelve un PNG
+//! por hoja. La geometría (rect visual vs rect de exclusión / "swap") se resuelve en
+//! `layout::place_image`; el motor solo ve el rect de exclusión.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use base64::Engine as _;
+use serde::{Deserialize, Serialize};
+use tauri::State;
+use tiny_skia::Pixmap;
+
+use paged_rs::engine::Typesetter;
+use paged_rs::folio::{Chapter, FolioConfig};
+use paged_rs::layout::{place_image, ImageSpec, PageConfig, Rectf};
+use paged_rs::opening::OpeningConfig;
+use paged_rs::render::{self, ImageData, InsertInput, PageOverride, RenderOpts, SilParams};
+use paged_rs::silhouette::{BlockMode, SilMode};
+
+/// Estado compartido: el Typesetter reusa fuentes/glifos; `png_cache` evita re-decodificar
+/// el PNG de la silueta en cada repaginado (cache por nombre de archivo).
+struct AppState {
+    ts: Mutex<Typesetter>,
+    png_cache: Mutex<HashMap<String, (u32, u32, Vec<u8>)>>,
+}
+
+/// Decodifica un PNG del directorio raíz del proyecto a RGBA premultiplicado.
+fn decode_png(name: &str) -> Result<(u32, u32, Vec<u8>), String> {
+    // Solo el basename (sin traversal), bajo la raíz del proyecto (../ desde src-tauri).
+    let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let path = format!("{}/../{}", env!("CARGO_MANIFEST_DIR"), base);
+    let bytes = std::fs::read(&path).map_err(|e| format!("leer {path}: {e}"))?;
+    let pm = Pixmap::decode_png(&bytes).map_err(|e| format!("decode {base}: {e}"))?;
+    Ok((pm.width(), pm.height(), pm.data().to_vec()))
+}
+
+/// Petición completa de render (un único objeto desde el frontend).
+#[derive(Deserialize)]
+struct RenderReq {
+    page: PageConfig,
+    spec: ImageSpec,
+    caption: String,
+    image_page: usize,
+    justify: bool,
+    hyphenate: bool,
+    widows: bool,
+    split_columns: bool,
+    debug: bool,
+    chapters: Vec<Chapter>,
+    folio: FolioConfig,
+    opening: OpeningConfig,
+    /// Silueta por alfa: usa el contorno real del PNG en vez del rect de exclusión.
+    silhouette: bool,
+    /// Nombre del PNG (en la raíz del proyecto).
+    image_src: String,
+    alpha_threshold: u8,
+    /// false = casco macizo (default); true = multi-tramo (infiltrar entre entrantes).
+    silhouette_infiltrate: bool,
+    /// Lado bloqueado: auto / left / right / none.
+    silhouette_block: BlockMode,
+    /// Camino A (polígono) o B (muestreo).
+    silhouette_mode: SilMode,
+    /// Epsilon Douglas-Peucker (Camino A).
+    silhouette_epsilon: f32,
+    /// NUEVO (aditivo): insertos múltiples por página. Si vacío, se sintetiza uno con
+    /// los campos legacy de arriba → el contrato actual sigue válido.
+    #[serde(default)]
+    inserts: Vec<InsertReq>,
+    /// NUEVO (aditivo): overrides por hoja física.
+    #[serde(default)]
+    page_overrides: Vec<PageOverrideReq>,
+}
+
+/// Un inserto del nuevo modelo (varios por página, cada uno con su config).
+#[derive(Deserialize)]
+struct InsertReq {
+    page: usize,
+    spec: ImageSpec,
+    caption: String,
+    split_columns: bool,
+    silhouette: bool,
+    image_src: String,
+    alpha_threshold: u8,
+    silhouette_infiltrate: bool,
+    silhouette_block: BlockMode,
+    silhouette_mode: SilMode,
+    silhouette_epsilon: f32,
+}
+
+#[derive(Deserialize)]
+struct PageOverrideReq {
+    page: usize,
+    no_folio: bool,
+}
+
+/// Config de silueta normalizada (independiente de legacy vs inserts).
+struct SilCfg {
+    src: String,
+    threshold: u8,
+    mode: SilMode,
+    epsilon: f32,
+    infiltrate: bool,
+    block: BlockMode,
+}
+
+/// Inserto normalizado (de legacy o de la lista).
+struct InsItem {
+    page: usize,
+    spec: ImageSpec,
+    caption: String,
+    columns: bool,
+    sil: Option<SilCfg>,
+}
+
+#[derive(Serialize)]
+struct PageDto {
+    /// data-URL PNG listo para `<img src>`.
+    png: String,
+    placed: usize,
+    chapter: usize,
+    chapter_start: bool,
+    blank: bool,
+    has_insert: bool,
+}
+
+#[derive(Serialize)]
+struct DocResponse {
+    pages: Vec<PageDto>,
+    image_page: usize,
+    width: f32,
+    height: f32,
+    /// Rects resueltos (panel de info): imagen, marco (offset) y exclusión.
+    visual: Rectf,
+    frame_rect: Rectf,
+    exclusion: Rectf,
+    has_caption: bool,
+}
+
+/// Resuelve la geometría, fluye el texto en N hojas y devuelve un PNG por hoja.
+#[tauri::command]
+fn render_document(state: State<AppState>, req: RenderReq) -> Result<DocResponse, String> {
+    let mut ts = state.ts.lock().map_err(|_| "lock envenenado".to_string())?;
+    let mut cache = state.png_cache.lock().map_err(|_| "lock png".to_string())?;
+
+    // Normaliza a una lista de insertos (legacy -> uno; si no, los de la lista).
+    let to_sil = |silhouette: bool, src: &str, thr: u8, infil: bool, block: BlockMode, mode: SilMode, eps: f32| {
+        if silhouette && !src.trim().is_empty() {
+            Some(SilCfg { src: src.to_string(), threshold: thr, mode, epsilon: eps, infiltrate: infil, block })
+        } else {
+            None
+        }
+    };
+    let items: Vec<InsItem> = if req.inserts.is_empty() {
+        vec![InsItem {
+            page: req.image_page.max(1),
+            spec: req.spec,
+            caption: req.caption.clone(),
+            columns: req.split_columns,
+            sil: to_sil(req.silhouette, &req.image_src, req.alpha_threshold, req.silhouette_infiltrate, req.silhouette_block, req.silhouette_mode, req.silhouette_epsilon),
+        }]
+    } else {
+        req.inserts
+            .iter()
+            .map(|r| InsItem {
+                page: r.page.max(1),
+                spec: r.spec,
+                caption: r.caption.clone(),
+                columns: r.split_columns,
+                sil: to_sil(r.silhouette, &r.image_src, r.alpha_threshold, r.silhouette_infiltrate, r.silhouette_block, r.silhouette_mode, r.silhouette_epsilon),
+            })
+            .collect()
+    };
+
+    // Decodifica (cachea) todos los PNG de silueta necesarios.
+    for it in &items {
+        if let Some(s) = &it.sil {
+            if !cache.contains_key(&s.src) {
+                let decoded = decode_png(&s.src)?;
+                cache.insert(s.src.clone(), decoded);
+            }
+        }
+    }
+
+    // Construye los InsertInput (SilParams referencia el rgba cacheado).
+    let insert_inputs: Vec<InsertInput> = items
+        .iter()
+        .map(|it| {
+            // Píxeles (desde el cache) e info de silueta van por separado ahora.
+            let image = it.sil.as_ref().map(|s| {
+                let (w, h, rgba) = &cache[&s.src];
+                ImageData { rgba, w: *w, h: *h }
+            });
+            let sil = it.sil.as_ref().map(|s| SilParams {
+                threshold: s.threshold, swap: it.spec.gutter.left, mode: s.mode, epsilon: s.epsilon, infiltrate: s.infiltrate, block: s.block,
+            });
+            InsertInput { page: it.page, spec: it.spec, caption: it.caption.clone(), columns: it.columns, image, sil }
+        })
+        .collect();
+
+    let overrides: Vec<PageOverride> =
+        req.page_overrides.iter().map(|o| PageOverride { page: o.page, no_folio: o.no_folio }).collect();
+
+    let opts = RenderOpts {
+        justify: req.justify,
+        hyphenate: req.hyphenate,
+        widows: req.widows,
+        debug: req.debug,
+    };
+
+    let pages = render::render_document(
+        &mut ts, &req.page, &opts, &req.chapters, &req.folio, &req.opening, &insert_inputs, &overrides,
+    )?;
+    drop(cache);
+
+    // Rects del PRIMER inserto (panel de info; compat con el contrato).
+    let first = items.first().map(|it| place_image(&req.page, &it.spec));
+    let (visual, frame_rect, exclusion, has_caption) = match first {
+        Some(p) => (p.visual, p.frame_rect, p.exclusion, p.caption.is_some()),
+        None => (Rectf { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, Rectf { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, Rectf { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, false),
+    };
+    let image_page = items.first().map(|it| it.page).unwrap_or(0);
+
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let pages = pages
+        .into_iter()
+        .map(|p| PageDto {
+            png: format!("data:image/png;base64,{}", b64.encode(&p.png)),
+            placed: p.placed,
+            chapter: p.chapter_index,
+            chapter_start: p.is_chapter_start,
+            blank: p.is_blank,
+            has_insert: p.has_image,
+        })
+        .collect();
+
+    Ok(DocResponse { pages, image_page, width: req.page.width, height: req.page.height, visual, frame_rect, exclusion, has_caption })
+}
+
+fn main() {
+    let ts = Typesetter::new(18.0, 26.0);
+
+    tauri::Builder::default()
+        .manage(AppState { ts: Mutex::new(ts), png_cache: Mutex::new(HashMap::new()) })
+        .invoke_handler(tauri::generate_handler![render_document])
+        .run(tauri::generate_context!())
+        .expect("error al arrancar la app Tauri");
+}

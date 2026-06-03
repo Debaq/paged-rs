@@ -1,0 +1,145 @@
+//! Apertura de capítulo: letra capital + rótulo componible + sink. Config + helpers.
+//!
+//! Invariante: la capital es un HUECO DE EXCLUSIÓN rectangular más (lo come
+//! `line_segments`); el rótulo es decoración (como folios/caption) que baja el inicio
+//! del cuerpo en la primera página. El motor no gana ramas: solo recibe un body_top
+//! distinto en la 1ª hoja y un rect de hueco extra.
+
+use serde::Deserialize;
+
+/// Elemento del rótulo (pila componible, como los campos de folio).
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ElemKind {
+    Roman,
+    Arabic,
+    /// Etiqueta fija + número, p.ej. "Capítulo 3".
+    Labeled,
+    /// Nombre/título textual del capítulo.
+    Name,
+    /// Filete o carácter separador.
+    Rule,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ElemStyle {
+    Normal,
+    SmallCaps,
+    Italic,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct LabelElement {
+    pub kind: ElemKind,
+    /// Etiqueta para `Labeled` ("Capítulo"), o carácter/cadena para `Rule`.
+    #[serde(default)]
+    pub text: String,
+    pub font_size: f32,
+    pub style: ElemStyle,
+    pub align: Align,
+    pub space_before: f32,
+    pub space_after: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CapAlign {
+    /// El pie de la capital se sienta en la base de la línea N.
+    Drop,
+    /// El tope de la capital coincide con el tope del bloque de texto.
+    Hanging,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScapsScope {
+    None,
+    Word,
+    Line,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct CapitalConfig {
+    pub enabled: bool,
+    /// Alto del hueco en LÍNEAS (default 3) -> alto = lines × line_height.
+    pub lines: usize,
+    pub align: CapAlign,
+    /// Gutter (swap) entre la letra y el texto.
+    pub gutter: f32,
+    /// Tamaño del glifo de la capital (puede diferir del cuerpo).
+    pub font_size: f32,
+    /// Primera palabra/línea tras la capital en versalitas.
+    pub small_caps: ScapsScope,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct OpeningConfig {
+    pub enabled: bool,
+    /// Hundimiento del rótulo, en px desde el tope del cuerpo (debajo del header).
+    pub sink: f32,
+    /// Espacio entre el rótulo y el comienzo del cuerpo.
+    pub label_gap: f32,
+    /// Mostrar el folio (nº de página) en la página de apertura.
+    pub show_folio: bool,
+    pub elements: Vec<LabelElement>,
+    pub capital: CapitalConfig,
+}
+
+/// Factor de versalitas (fake): versalita = mayúsculas a ~0.78 del cuerpo.
+pub const SCAPS_SCALE: f32 = 0.78;
+
+/// Alto de línea usado por un elemento del rótulo de tamaño `font_size`.
+pub fn elem_line_height(font_size: f32) -> f32 {
+    font_size * 1.28
+}
+
+/// Alto total del rótulo (suma de líneas + espacios). No mide texto: solo geometría.
+pub fn rotulo_height(cfg: &OpeningConfig) -> f32 {
+    if !cfg.enabled {
+        return 0.0;
+    }
+    cfg.elements
+        .iter()
+        .map(|e| e.space_before + elem_line_height(e.font_size) + e.space_after)
+        .sum()
+}
+
+/// Número romano en mayúsculas.
+pub fn roman(n: usize) -> String {
+    if n == 0 {
+        return "N".to_string();
+    }
+    let table = [
+        (1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"),
+        (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I"),
+    ];
+    let mut n = n;
+    let mut s = String::new();
+    for (v, sym) in table {
+        while n >= v {
+            s.push_str(sym);
+            n -= v;
+        }
+    }
+    s
+}
+
+/// Texto a mostrar de un elemento, dado el nº de capítulo (1-based) y el título.
+pub fn element_text(e: &LabelElement, chapter_number: usize, title: &str) -> String {
+    match e.kind {
+        ElemKind::Roman => roman(chapter_number),
+        ElemKind::Arabic => chapter_number.to_string(),
+        ElemKind::Labeled => format!("{} {}", e.text.trim(), chapter_number).trim().to_string(),
+        ElemKind::Name => title.to_string(),
+        ElemKind::Rule => e.text.clone(),
+    }
+}
