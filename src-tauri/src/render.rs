@@ -647,6 +647,97 @@ pub fn render_document(
     rasterize_pages(ts, page, opts, chapters, folio, opening, &preps, &chapflows, &resolved, &pages, folio.number_start, page_overrides, body_top)
 }
 
+// ====================== Salida PDF (krilla) ======================
+//
+// Mismo pipeline de LAYOUT que `render_document`, pero en vez de rasterizar cada hoja
+// a PNG se emite UN PDF vectorial. v1 dibuja: fondo blanco + borde imprimible +
+// cuerpo + folios. (Insertos/marcos/captions/apertura/debug → próxima iteración.)
+
+use crate::pdf::{PageOps, RectFill, TextRun};
+
+const BODY_INK: [u8; 3] = [20, 20, 20];
+const PDF_FOLIO_INK: [u8; 3] = [FOLIO_INK.0, FOLIO_INK.1, FOLIO_INK.2];
+const BORDER_INK: [u8; 4] = [210, 210, 210, 255];
+/// Ascendente aproximado (fracción del em) para pasar de "tope de línea" (lo que guarda
+/// `Placement.y`) a baseline PDF. Ajustado contra el render PNG de AmazonEndure.
+const ASCENT_RATIO: f32 = 0.80;
+
+/// Convierte placements (tope de línea) a `TextRun` con baseline resuelto. Respeta
+/// versalitas (upper+scale) igual que `Typesetter::paint_color`.
+fn runs_from_placements(pls: &[Placement], body_fs: f32, color: [u8; 3], out: &mut Vec<TextRun>) {
+    for p in pls {
+        let scaled = (p.scale - 1.0).abs() > 0.001;
+        let (size, top, text, bold, italic) = if p.upper || scaled {
+            let size = body_fs * p.scale;
+            let top = p.y + 0.8 * (body_fs - size); // alinea baseline con el cuerpo
+            let text = if p.upper { p.text.to_uppercase() } else { p.text.clone() };
+            (size, top, text, false, false)
+        } else {
+            (body_fs, p.y, p.text.clone(), p.style.bold, p.style.italic)
+        };
+        out.push(TextRun { text, x: p.x, baseline: top + ASCENT_RATIO * size, size, bold, italic, color });
+    }
+}
+
+/// 4 rects finos (1px) que dibujan el borde del rect imprimible (guía gris).
+fn border_rects(pr: &Rectf, out: &mut Vec<RectFill>) {
+    out.push(RectFill { x: pr.x, y: pr.y, w: pr.w, h: 1.0, color: BORDER_INK });
+    out.push(RectFill { x: pr.x, y: pr.bottom() - 1.0, w: pr.w, h: 1.0, color: BORDER_INK });
+    out.push(RectFill { x: pr.x, y: pr.y, w: 1.0, h: pr.h, color: BORDER_INK });
+    out.push(RectFill { x: pr.right() - 1.0, y: pr.y, w: 1.0, h: pr.h, color: BORDER_INK });
+}
+
+/// Renderiza el LIBRO ENTERO a UN PDF (vectorial). Reemplaza el camino PNG para el
+/// caso a escala (>600 hojas): un archivo, no N imágenes en el DOM.
+#[allow(clippy::too_many_arguments)]
+pub fn render_document_pdf(
+    ts: &mut Typesetter,
+    page: &PageConfig,
+    opts: &RenderOpts,
+    chapters: &[Chapter],
+    folio: &FolioConfig,
+    opening: &OpeningConfig,
+    inserts: &[InsertInput],
+) -> Result<Vec<u8>, String> {
+    let cfg = flow_cfg(opts);
+    let (_preps, chapflows, body_top, body_bottom) = prepare_chapters(ts, page, chapters, folio, opening);
+    let resolved = resolve_inserts(page, inserts);
+    let pages = {
+        let geom = geom_of(&resolved);
+        ts.flow_document(page, &geom, cfg, body_top, body_bottom, &chapflows, folio.chapter_start_recto, folio.number_start)
+    };
+
+    let pr = page.printable_rect();
+    let body_fs = page.font_size;
+    let mut page_ops: Vec<PageOps> = Vec::with_capacity(pages.len());
+
+    for (idx, pl) in pages.iter().enumerate() {
+        let mut ops = PageOps::default();
+        // Fondo blanco (toda la hoja) + borde imprimible.
+        ops.under_rects.push(RectFill { x: 0.0, y: 0.0, w: page.width, h: page.height, color: [255, 255, 255, 255] });
+        border_rects(&pr, &mut ops.under_rects);
+
+        // Folios de esta hoja.
+        let title = chapters.get(pl.chapter_index).map(|c| c.title.as_str()).unwrap_or("");
+        let meta = PageMeta {
+            number: idx as i32 + folio.number_start,
+            chapter_title: title.to_string(),
+            is_chapter_start: pl.is_chapter_start,
+            is_blank: pl.is_blank,
+        };
+        let flines = folio::folio_lines(folio, page, &meta);
+        let folio_pls = layout_folio(ts, page.line_height, &flines);
+
+        // Texto: cuerpo + folios.
+        runs_from_placements(&pl.placements, body_fs, BODY_INK, &mut ops.texts);
+        runs_from_placements(&folio_pls, body_fs, PDF_FOLIO_INK, &mut ops.texts);
+
+        page_ops.push(ops);
+    }
+
+    crate::pdf::build_pdf(page.width, page.height, page_ops)
+}
+
 /// Paginación BARATA del libro (solo layout, sin rasterizar) → offset + nº de hojas
 /// por capítulo. PlumAI lo usa para calcular el `start_number` de cada capítulo.
 pub fn paginate(

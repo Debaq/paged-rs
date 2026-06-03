@@ -6,5 +6,6 @@ pub mod folio;
 pub mod hyphen;
 pub mod layout;
 pub mod opening;
+pub mod pdf;
 pub mod render;
 pub mod silhouette;
