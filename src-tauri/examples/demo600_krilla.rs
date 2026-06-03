@@ -1,5 +1,5 @@
 //! Demo a escala con krilla: 600 páginas con fuente embebida. Mismo test que
-//! demo600_pdf (printpdf) para comparar peso/tiempo/fidelidad de frente.
+//! demo de escala con krilla (el backend elegido).
 //! Correr: `cargo run --release -p paged-rs --example demo600_krilla`
 
 use krilla::Document;
