@@ -205,9 +205,14 @@ struct DocResponse {
     has_caption: bool,
 }
 
-/// Normaliza la petición a una lista de insertos (legacy → uno; si no, los de la lista).
-/// Compartido por `render_document` (PNG) y `render_pdf`.
-fn normalize_items(req: &RenderReq) -> Vec<InsItem> {
+/// Normaliza la petición a una lista de insertos.
+///
+/// `allow_legacy`: si true y `req.inserts` está vacío, sintetiza UN inserto con los
+/// campos legacy (contrato viejo de `render_document`/PNG). Los comandos PDF mandan
+/// SIEMPRE `inserts` explícito (incluso `[]` para capítulos sin insertos), así que usan
+/// `false` — si no, un capítulo sin insertos recibiría el inserto legacy fantasma en
+/// TODOS los capítulos (bug del cubo repetido en pág 2 de cada capítulo).
+fn normalize_items(req: &RenderReq, allow_legacy: bool) -> Vec<InsItem> {
     let to_sil = |silhouette: bool, src: &str, thr: u8, infil: bool, block: BlockMode, mode: SilMode, eps: f32| {
         if silhouette && !src.trim().is_empty() {
             Some(SilCfg { src: src.to_string(), threshold: thr, mode, epsilon: eps, infiltrate: infil, block })
@@ -216,6 +221,9 @@ fn normalize_items(req: &RenderReq) -> Vec<InsItem> {
         }
     };
     if req.inserts.is_empty() {
+        if !allow_legacy {
+            return Vec::new();
+        }
         vec![InsItem {
             page: req.image_page.max(1),
             spec: req.spec,
@@ -276,7 +284,7 @@ fn render_document(state: State<AppState>, req: RenderReq) -> Result<DocResponse
     let mut ts = state.ts.lock().map_err(|_| "lock envenenado".to_string())?;
     let mut cache = state.png_cache.lock().map_err(|_| "lock png".to_string())?;
 
-    let items = normalize_items(&req);
+    let items = normalize_items(&req, true); // PNG: compat legacy (contrato viejo)
     // El raster (PNG) usa SIEMPRE resolución completa (fidelidad/tests de píxeles).
     ensure_cache(&mut cache, &items, false)?;
     let insert_inputs = build_inputs(&items, &cache, false);
@@ -337,7 +345,7 @@ fn render_pdf(state: State<AppState>, req: RenderReq) -> Result<PdfResponse, Str
     let mut cache = state.png_cache.lock().map_err(|_| "lock png".to_string())?;
 
     let preview = req.quality != "final"; // default y cualquier valor != final → preview
-    let items = normalize_items(&req);
+    let items = normalize_items(&req, false); // PDF: inserts explícitos, sin fantasma legacy
     ensure_cache(&mut cache, &items, preview)?;
     let insert_inputs = build_inputs(&items, &cache, preview);
 
@@ -378,7 +386,7 @@ fn paginate_doc(state: State<AppState>, req: RenderReq) -> Result<Vec<SpanDto>, 
     let mut ts = state.ts.lock().map_err(|_| "lock envenenado".to_string())?;
     let mut cache = state.png_cache.lock().map_err(|_| "lock png".to_string())?;
     let preview = req.quality != "final";
-    let items = normalize_items(&req);
+    let items = normalize_items(&req, false);
     ensure_cache(&mut cache, &items, preview)?;
     let insert_inputs = build_inputs(&items, &cache, preview);
     let opts = RenderOpts { justify: req.justify, hyphenate: req.hyphenate, widows: req.widows, debug: req.debug };
@@ -397,7 +405,7 @@ fn render_chapter(state: State<AppState>, req: RenderReq, start_number: i32) -> 
     let mut ts = state.ts.lock().map_err(|_| "lock envenenado".to_string())?;
     let mut cache = state.png_cache.lock().map_err(|_| "lock png".to_string())?;
     let preview = req.quality != "final";
-    let items = normalize_items(&req);
+    let items = normalize_items(&req, false);
     ensure_cache(&mut cache, &items, preview)?;
     let insert_inputs = build_inputs(&items, &cache, preview);
     let opts = RenderOpts { justify: req.justify, hyphenate: req.hyphenate, widows: req.widows, debug: req.debug };
