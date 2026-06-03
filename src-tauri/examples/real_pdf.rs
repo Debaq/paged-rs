@@ -29,7 +29,7 @@ fn main() {
     let chapters: Vec<Chapter> = (0..8).map(|i| Chapter { title: format!("Capítulo {} · Lorem", i + 1), text: text.clone(), lang: "es".into(), runs: vec![] }).collect();
 
     let t = Instant::now();
-    let pdf = render_document_pdf(&mut ts, &page, &opts, &chapters, &folio, &opening, &[]).unwrap();
+    let pdf = render_document_pdf(&mut ts, &page, &opts, &chapters, &folio, &opening, &[], &[]).unwrap();
     let ms = t.elapsed().as_secs_f64() * 1000.0;
 
     std::fs::write("/tmp/real.pdf", &pdf).unwrap();

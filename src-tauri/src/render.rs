@@ -134,35 +134,52 @@ fn out(r: &Rectf, v: f32) -> Rectf {
     Rectf { x: r.x - v, y: r.y - v, w: r.w + 2.0 * v, h: r.h + 2.0 * v }
 }
 
-// ---- Marcos (sin cambios respecto a fase 3) ----
+// ---- Marcos ----
+//
+// Genéricos sobre `RectSink` para reusar EXACTAMENTE la misma geometría de marco en
+// los dos backends: el `Canvas` raster (PNG) y un `Vec<RectFill>` (PDF/krilla).
 
-fn draw_ring(canvas: &mut Canvas, inner: &Rectf, t: f32, c: [u8; 3]) {
+/// Sumidero de rectángulos opacos. Lo implementan el `Canvas` (raster) y `Vec<RectFill>`.
+trait RectSink {
+    fn fill(&mut self, x: f32, y: f32, w: f32, h: f32, c: [u8; 3]);
+}
+
+impl RectSink for Canvas {
+    fn fill(&mut self, x: f32, y: f32, w: f32, h: f32, c: [u8; 3]) {
+        self.fill_rect(x, y, w, h, c[0], c[1], c[2]);
+    }
+}
+
+impl RectSink for Vec<crate::pdf::RectFill> {
+    fn fill(&mut self, x: f32, y: f32, w: f32, h: f32, c: [u8; 3]) {
+        self.push(crate::pdf::RectFill { x, y, w, h, color: [c[0], c[1], c[2], 255] });
+    }
+}
+
+fn draw_ring<S: RectSink>(sink: &mut S, inner: &Rectf, t: f32, c: [u8; 3]) {
     if t <= 0.0 {
         return;
     }
-    let (r, g, b) = (c[0], c[1], c[2]);
     let w = inner.w + 2.0 * t;
-    canvas.fill_rect(inner.x - t, inner.y - t, w, t, r, g, b);
-    canvas.fill_rect(inner.x - t, inner.bottom(), w, t, r, g, b);
-    canvas.fill_rect(inner.x - t, inner.y, t, inner.h, r, g, b);
-    canvas.fill_rect(inner.right(), inner.y, t, inner.h, r, g, b);
+    sink.fill(inner.x - t, inner.y - t, w, t, c);
+    sink.fill(inner.x - t, inner.bottom(), w, t, c);
+    sink.fill(inner.x - t, inner.y, t, inner.h, c);
+    sink.fill(inner.right(), inner.y, t, inner.h, c);
 }
 
-fn draw_mitre(canvas: &mut Canvas, inner: &Rectf, t: f32, c: [u8; 3]) {
-    let (r, g, b) = (c[0], c[1], c[2]);
+fn draw_mitre<S: RectSink>(sink: &mut S, inner: &Rectf, t: f32, c: [u8; 3]) {
     let o = out(inner, t);
     let ti = t.round().max(1.0) as i32;
     for d in 0..ti {
         let d = d as f32;
-        canvas.fill_rect(o.x + d, o.y + d, o.w - 2.0 * d, 1.0, r, g, b);
-        canvas.fill_rect(o.x + d, o.bottom() - 1.0 - d, o.w - 2.0 * d, 1.0, r, g, b);
-        canvas.fill_rect(o.x + d, o.y + d, 1.0, o.h - 2.0 * d, r, g, b);
-        canvas.fill_rect(o.right() - 1.0 - d, o.y + d, 1.0, o.h - 2.0 * d, r, g, b);
+        sink.fill(o.x + d, o.y + d, o.w - 2.0 * d, 1.0, c);
+        sink.fill(o.x + d, o.bottom() - 1.0 - d, o.w - 2.0 * d, 1.0, c);
+        sink.fill(o.x + d, o.y + d, 1.0, o.h - 2.0 * d, c);
+        sink.fill(o.right() - 1.0 - d, o.y + d, 1.0, o.h - 2.0 * d, c);
     }
 }
 
-fn draw_brackets(canvas: &mut Canvas, inner: &Rectf, t: f32, len: f32, c: [u8; 3]) {
-    let (r, g, b) = (c[0], c[1], c[2]);
+fn draw_brackets<S: RectSink>(sink: &mut S, inner: &Rectf, t: f32, len: f32, c: [u8; 3]) {
     let o = out(inner, t);
     let len = len.max(t);
     let corners = [
@@ -172,38 +189,38 @@ fn draw_brackets(canvas: &mut Canvas, inner: &Rectf, t: f32, len: f32, c: [u8; 3
         (o.right() - len, o.bottom() - t, -1.0, -1.0),
     ];
     for (hx, hy, sx, sy) in corners {
-        canvas.fill_rect(hx, hy, len, t, r, g, b);
+        sink.fill(hx, hy, len, t, c);
         let vx = if sx > 0.0 { o.x } else { o.right() - t };
         let vy = if sy > 0.0 { o.y } else { o.bottom() - len };
-        canvas.fill_rect(vx, vy, t, len, r, g, b);
+        sink.fill(vx, vy, t, len, c);
     }
 }
 
-fn draw_frame(canvas: &mut Canvas, f: &Rectf, fr: &FrameSpec) {
+fn draw_frame<S: RectSink>(sink: &mut S, f: &Rectf, fr: &FrameSpec) {
     let c = fr.color;
     match fr.style {
         FrameStyle::None => {}
-        FrameStyle::Single => draw_ring(canvas, f, fr.thin, c),
+        FrameStyle::Single => draw_ring(sink, f, fr.thin, c),
         FrameStyle::DoubleRule => {
-            draw_ring(canvas, f, fr.thin, c);
-            draw_ring(canvas, &out(f, fr.thin + fr.sep), fr.thin, c);
+            draw_ring(sink, f, fr.thin, c);
+            draw_ring(sink, &out(f, fr.thin + fr.sep), fr.thin, c);
         }
         FrameStyle::Scotch => {
             if fr.thick_outside {
-                draw_ring(canvas, f, fr.thin, c);
-                draw_ring(canvas, &out(f, fr.thin + fr.sep), fr.thick, c);
+                draw_ring(sink, f, fr.thin, c);
+                draw_ring(sink, &out(f, fr.thin + fr.sep), fr.thick, c);
             } else {
-                draw_ring(canvas, f, fr.thick, c);
-                draw_ring(canvas, &out(f, fr.thick + fr.sep), fr.thin, c);
+                draw_ring(sink, f, fr.thick, c);
+                draw_ring(sink, &out(f, fr.thick + fr.sep), fr.thin, c);
             }
         }
         FrameStyle::Triple => {
-            draw_ring(canvas, f, fr.thin, c);
-            draw_ring(canvas, &out(f, fr.thin + fr.sep), fr.thick, c);
-            draw_ring(canvas, &out(f, fr.thin + fr.sep + fr.thick + fr.sep), fr.thin, c);
+            draw_ring(sink, f, fr.thin, c);
+            draw_ring(sink, &out(f, fr.thin + fr.sep), fr.thick, c);
+            draw_ring(sink, &out(f, fr.thin + fr.sep + fr.thick + fr.sep), fr.thin, c);
         }
-        FrameStyle::Mitre => draw_mitre(canvas, f, fr.thin, c),
-        FrameStyle::Brackets => draw_brackets(canvas, f, fr.thin, fr.bracket_len, c),
+        FrameStyle::Mitre => draw_mitre(sink, f, fr.thin, c),
+        FrameStyle::Brackets => draw_brackets(sink, f, fr.thin, fr.bracket_len, c),
     }
 }
 
@@ -664,18 +681,34 @@ const ASCENT_RATIO: f32 = 0.80;
 
 /// Convierte placements (tope de línea) a `TextRun` con baseline resuelto. Respeta
 /// versalitas (upper+scale) igual que `Typesetter::paint_color`.
-fn runs_from_placements(pls: &[Placement], body_fs: f32, color: [u8; 3], out: &mut Vec<TextRun>) {
+fn runs_from_placements(ts: &mut Typesetter, pls: &[Placement], body_fs: f32, color: [u8; 3], ops: &mut PageOps) {
+    let thick = (body_fs / 14.0).max(1.0);
     for p in pls {
         let scaled = (p.scale - 1.0).abs() > 0.001;
-        let (size, top, text, bold, italic) = if p.upper || scaled {
+        if p.upper || scaled {
+            // Versalitas (folios/apertura): regular, sin underline/strike (igual que raster).
             let size = body_fs * p.scale;
             let top = p.y + 0.8 * (body_fs - size); // alinea baseline con el cuerpo
             let text = if p.upper { p.text.to_uppercase() } else { p.text.clone() };
-            (size, top, text, false, false)
+            ops.texts.push(TextRun { text, x: p.x, baseline: top + ASCENT_RATIO * size, size, bold: false, italic: false, color });
         } else {
-            (body_fs, p.y, p.text.clone(), p.style.bold, p.style.italic)
-        };
-        out.push(TextRun { text, x: p.x, baseline: top + ASCENT_RATIO * size, size, bold, italic, color });
+            ops.texts.push(TextRun {
+                text: p.text.clone(), x: p.x, baseline: p.y + ASCENT_RATIO * body_fs,
+                size: body_fs, bold: p.style.bold, italic: p.style.italic, color,
+            });
+            // Subrayado / tachado: en raster eran fill_rect; en PDF, rects vectoriales finos
+            // en la MISMA posición. Ancho = avance del run (mismo que mide el motor).
+            if p.style.underline || p.style.strike {
+                let w = ts.measure_run(&p.text, p.style);
+                let c4 = [color[0], color[1], color[2], 255];
+                if p.style.underline {
+                    ops.over_rects.push(RectFill { x: p.x, y: p.y + body_fs, w, h: thick, color: c4 });
+                }
+                if p.style.strike {
+                    ops.over_rects.push(RectFill { x: p.x, y: p.y + body_fs * 0.62, w, h: thick, color: c4 });
+                }
+            }
+        }
     }
 }
 
@@ -685,6 +718,107 @@ fn border_rects(pr: &Rectf, out: &mut Vec<RectFill>) {
     out.push(RectFill { x: pr.x, y: pr.bottom() - 1.0, w: pr.w, h: 1.0, color: BORDER_INK });
     out.push(RectFill { x: pr.x, y: pr.y, w: 1.0, h: pr.h, color: BORDER_INK });
     out.push(RectFill { x: pr.right() - 1.0, y: pr.y, w: 1.0, h: pr.h, color: BORDER_INK });
+}
+
+/// object-fit:contain → mayor rect con aspecto-imagen centrado dentro de `dst`.
+/// (Réplica de la función homónima privada de engine.rs, para el camino PDF.)
+fn fit_inside(dst: &Rectf, iw: u32, ih: u32) -> Rectf {
+    let img_ar = iw as f32 / ih as f32;
+    let dst_ar = dst.w / dst.h;
+    let (w, h) = if img_ar > dst_ar { (dst.w, dst.w / img_ar) } else { (dst.h * img_ar, dst.h) };
+    Rectf { x: dst.x + (dst.w - w) / 2.0, y: dst.y + (dst.h - h) / 2.0, w, h }
+}
+
+/// RGBA premultiplicado (lo que entrega tiny-skia/Pixmap) → RGBA straight, que es lo
+/// que espera `Image::from_rgba8` de krilla. Sin esto, los bordes semitransparentes de
+/// las siluetas saldrían oscurecidos.
+fn unpremultiply(rgba: &[u8]) -> Vec<u8> {
+    let mut out = vec![0u8; rgba.len()];
+    for (i, px) in rgba.chunks_exact(4).enumerate() {
+        let a = px[3];
+        let o = i * 4;
+        if a == 0 {
+            continue;
+        }
+        let un = |c: u8| ((c as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8;
+        out[o] = un(px[0]);
+        out[o + 1] = un(px[1]);
+        out[o + 2] = un(px[2]);
+        out[o + 3] = a;
+    }
+    out
+}
+
+/// Color del placeholder cuando un inserto no trae píxeles (igual que el camino PNG).
+const PLACEHOLDER_INK: [u8; 4] = [70, 130, 180, 255];
+
+/// Dibuja un inserto (imagen|placeholder + marco) en las capas PDF de la hoja.
+fn insert_to_ops(ins: &Resolved, ops: &mut PageOps) {
+    let v = ins.placement.visual;
+    match &ins.image {
+        Some(img) => {
+            use crate::layout::ObjectFit;
+            let (dst, clip) = match ins.object_fit {
+                // Encaja entero respetando aspecto (letterbox).
+                ObjectFit::Contain => (fit_inside(&v, img.w, img.h), None),
+                // Estira al rect completo (histórico).
+                ObjectFit::Fill => (v, None),
+                // Llena la caja respetando aspecto: escala para cubrir, centra y recorta (clip).
+                ObjectFit::Cover => {
+                    let scale = (v.w / img.w as f32).max(v.h / img.h as f32);
+                    let (dw, dh) = (img.w as f32 * scale, img.h as f32 * scale);
+                    let cover = Rectf { x: v.x + (v.w - dw) / 2.0, y: v.y + (v.h - dh) / 2.0, w: dw, h: dh };
+                    (cover, Some((v.x, v.y, v.w, v.h)))
+                }
+            };
+            ops.images.push(crate::pdf::ImageDraw {
+                x: dst.x, y: dst.y, w: dst.w, h: dst.h,
+                rgba: unpremultiply(img.rgba), iw: img.w, ih: img.h, clip,
+            });
+        }
+        None => {
+            ops.under_rects.push(RectFill { x: v.x, y: v.y, w: v.w, h: v.h, color: PLACEHOLDER_INK });
+        }
+    }
+    // Marco encima de la imagen (mismo trazado que el camino PNG, vía RectSink).
+    draw_frame(&mut ops.over_rects, &ins.placement.frame_rect, &ins.placement.frame);
+}
+
+/// Rótulo de apertura → TextRuns + filete (RectFill). Réplica de `draw_rotulo`.
+fn rotulo_to_ops(ts: &mut Typesetter, page: &PageConfig, rotulo_top: f32, op: &OpeningPage, ops: &mut PageOps) {
+    let pr = page.printable_rect();
+    let ink3 = [LABEL_INK.0, LABEL_INK.1, LABEL_INK.2];
+    let mut y = rotulo_top;
+    for elem in &op.cfg.elements {
+        y += elem.space_before;
+        let line_h = opening::elem_line_height(elem.font_size);
+        let text = opening::element_text(elem, op.number, op.title);
+        if elem.kind == ElemKind::Rule && text.trim().is_empty() {
+            // Filete: línea fina centrada (30% del ancho) — vectorial en PDF.
+            let rw = pr.w * 0.30;
+            ops.over_rects.push(RectFill { x: pr.x + (pr.w - rw) / 2.0, y: y + line_h * 0.5, w: rw, h: 1.6, color: [ink3[0], ink3[1], ink3[2], 255] });
+        } else if !text.trim().is_empty() {
+            let italic = elem.style == ElemStyle::Italic;
+            let upper = elem.style == ElemStyle::SmallCaps;
+            let draw_text = if upper { text.to_uppercase() } else { text };
+            let wdt = ts.measure_styled(&draw_text, elem.font_size, italic);
+            let x = match elem.align {
+                Align::Left => pr.x,
+                Align::Center => pr.x + (pr.w - wdt) / 2.0,
+                Align::Right => pr.x + pr.w - wdt,
+            };
+            ops.texts.push(TextRun { text: draw_text, x, baseline: y + ASCENT_RATIO * elem.font_size, size: elem.font_size, bold: false, italic, color: ink3 });
+        }
+        y += line_h + elem.space_after;
+    }
+}
+
+/// Letra capital → TextRun. Réplica de `Typesetter::draw_capital` (drop/colgante).
+/// La baseline se deriva directo: drop = base de la línea N; colgante = tope + cap-height.
+fn capital_to_ops(letter: &str, hole: &Rectf, drop: bool, font_size: f32, body_line_height: f32, ops: &mut PageOps) {
+    let cap_h = font_size * 0.70;
+    let baseline = if drop { hole.bottom() - body_line_height * 0.22 } else { hole.y + cap_h };
+    ops.texts.push(TextRun { text: letter.to_string(), x: hole.x, baseline, size: font_size, bold: false, italic: false, color: [LABEL_INK.0, LABEL_INK.1, LABEL_INK.2] });
 }
 
 /// Renderiza el LIBRO ENTERO a UN PDF (vectorial). Reemplaza el camino PNG para el
@@ -698,39 +832,79 @@ pub fn render_document_pdf(
     folio: &FolioConfig,
     opening: &OpeningConfig,
     inserts: &[InsertInput],
+    page_overrides: &[PageOverride],
 ) -> Result<Vec<u8>, String> {
     let cfg = flow_cfg(opts);
-    let (_preps, chapflows, body_top, body_bottom) = prepare_chapters(ts, page, chapters, folio, opening);
-    let resolved = resolve_inserts(page, inserts);
+    let (preps, chapflows, body_top, body_bottom) = prepare_chapters(ts, page, chapters, folio, opening);
+    let mut resolved = resolve_inserts(page, inserts);
     let pages = {
         let geom = geom_of(&resolved);
         ts.flow_document(page, &geom, cfg, body_top, body_bottom, &chapflows, folio.chapter_start_recto, folio.number_start)
     };
+    layout_captions(ts, page, inserts, &mut resolved);
+
+    let no_folio: std::collections::HashSet<usize> =
+        page_overrides.iter().filter(|o| o.no_folio).map(|o| o.page).collect();
 
     let pr = page.printable_rect();
     let body_fs = page.font_size;
     let mut page_ops: Vec<PageOps> = Vec::with_capacity(pages.len());
 
     for (idx, pl) in pages.iter().enumerate() {
+        let physical = idx + 1;
         let mut ops = PageOps::default();
         // Fondo blanco (toda la hoja) + borde imprimible.
         ops.under_rects.push(RectFill { x: 0.0, y: 0.0, w: page.width, h: page.height, color: [255, 255, 255, 255] });
         border_rects(&pr, &mut ops.under_rects);
 
-        // Folios de esta hoja.
+        // Insertos de esta hoja (imagen|placeholder + marco). Las hojas en blanco no llevan.
+        let page_inserts: Vec<&Resolved> = if pl.is_blank {
+            Vec::new()
+        } else {
+            resolved.iter().filter(|r| r.page == physical).collect()
+        };
+        for ins in &page_inserts {
+            insert_to_ops(ins, &mut ops);
+        }
+
+        // Folios: se omiten en apertura (si !show_folio) y en hojas con override no_folio.
         let title = chapters.get(pl.chapter_index).map(|c| c.title.as_str()).unwrap_or("");
+        let is_opening = opening.enabled && pl.is_chapter_start && !pl.is_blank;
         let meta = PageMeta {
             number: idx as i32 + folio.number_start,
             chapter_title: title.to_string(),
             is_chapter_start: pl.is_chapter_start,
             is_blank: pl.is_blank,
         };
-        let flines = folio::folio_lines(folio, page, &meta);
+        let mut flines = folio::folio_lines(folio, page, &meta);
+        if (is_opening && !opening.show_folio) || no_folio.contains(&physical) {
+            flines.clear();
+        }
         let folio_pls = layout_folio(ts, page.line_height, &flines);
 
-        // Texto: cuerpo + folios.
-        runs_from_placements(&pl.placements, body_fs, BODY_INK, &mut ops.texts);
-        runs_from_placements(&folio_pls, body_fs, PDF_FOLIO_INK, &mut ops.texts);
+        // Texto: cuerpo + captions + folios.
+        runs_from_placements(ts, &pl.placements, body_fs, BODY_INK, &mut ops);
+        for ins in &page_inserts {
+            runs_from_placements(ts, &ins.caption_pls, body_fs, BODY_INK, &mut ops);
+        }
+        runs_from_placements(ts, &folio_pls, body_fs, PDF_FOLIO_INK, &mut ops);
+
+        // Apertura de capítulo: rótulo + capital (sobre el cuerpo, como en el camino PNG).
+        if is_opening {
+            let op = OpeningPage {
+                cfg: opening,
+                title,
+                number: pl.chapter_index + 1,
+                capital_letter: preps[pl.chapter_index].capital_letter.as_deref(),
+                capital_hole: preps[pl.chapter_index].capital_hole,
+            };
+            let rotulo_top = folio.body_top(page) + op.cfg.sink;
+            rotulo_to_ops(ts, page, rotulo_top, &op, &mut ops);
+            if let (Some(letter), Some(hole)) = (op.capital_letter, op.capital_hole) {
+                let drop = op.cfg.capital.align == CapAlign::Drop;
+                capital_to_ops(letter, &hole, drop, op.cfg.capital.font_size, page.line_height, &mut ops);
+            }
+        }
 
         page_ops.push(ops);
     }

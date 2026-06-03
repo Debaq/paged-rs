@@ -39,7 +39,8 @@ pub struct RectFill {
     pub color: [u8; 4],
 }
 
-/// Imagen a dibujar: RGBA (premultiplicado-opaco en la práctica) escalado a w×h.
+/// Imagen a dibujar: RGBA straight escalado a w×h en (x,y). `clip` (x,y,w,h) recorta el
+/// dibujo a esa caja — para object-fit:cover (imagen mayor que la caja, recorte centrado).
 pub struct ImageDraw {
     pub x: f32,
     pub y: f32,
@@ -48,6 +49,7 @@ pub struct ImageDraw {
     pub rgba: Vec<u8>,
     pub iw: u32,
     pub ih: u32,
+    pub clip: Option<(f32, f32, f32, f32)>,
 }
 
 /// Todo lo que se pinta en UNA hoja, en orden de capas: rects de fondo → imágenes →
@@ -139,11 +141,18 @@ pub fn build_pdf(w: f32, h: f32, pages: Vec<PageOps>) -> Result<Vec<u8>, String>
                 continue;
             }
             let image = Image::from_rgba8(im.rgba.clone(), im.iw, im.ih);
+            let clipped = im.clip.and_then(|(cx, cy, cw, ch)| rect_path(cx, cy, cw, ch));
+            if let Some(ref path) = clipped {
+                surface.push_clip_path(path, &FillRule::default());
+            }
             surface.push_transform(&Transform::from_translate(im.x, im.y));
             if let Some(size) = Size::from_wh(im.w, im.h) {
                 surface.draw_image(image, size);
             }
             surface.pop();
+            if clipped.is_some() {
+                surface.pop();
+            }
         }
         for t in &pg.texts {
             if t.text.is_empty() {

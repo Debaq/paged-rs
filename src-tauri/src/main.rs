@@ -38,6 +38,63 @@ fn decode_png(name: &str) -> Result<(u32, u32, Vec<u8>), String> {
     Ok((pm.width(), pm.height(), pm.data().to_vec()))
 }
 
+/// Reduce una imagen RGBA a un lado máximo `maxd` (box filter, promedia el bloque). Para
+/// el modo PREVIEW: PDF ligero/rápido. Si ya cabe, devuelve el buffer tal cual.
+fn downscale_max(w: u32, h: u32, rgba: Vec<u8>, maxd: u32) -> (u32, u32, Vec<u8>) {
+    let m = w.max(h);
+    if m <= maxd || w == 0 || h == 0 {
+        return (w, h, rgba);
+    }
+    let scale = maxd as f32 / m as f32;
+    let nw = ((w as f32 * scale).round() as u32).max(1);
+    let nh = ((h as f32 * scale).round() as u32).max(1);
+    let mut out = vec![0u8; (nw * nh * 4) as usize];
+    for dy in 0..nh {
+        let sy0 = (dy * h / nh).min(h - 1);
+        let sy1 = (((dy + 1) * h / nh).max(sy0 + 1)).min(h);
+        for dx in 0..nw {
+            let sx0 = (dx * w / nw).min(w - 1);
+            let sx1 = (((dx + 1) * w / nw).max(sx0 + 1)).min(w);
+            let (mut r, mut g, mut b, mut a, mut n) = (0u32, 0u32, 0u32, 0u32, 0u32);
+            for sy in sy0..sy1 {
+                for sx in sx0..sx1 {
+                    let i = ((sy * w + sx) * 4) as usize;
+                    r += rgba[i] as u32;
+                    g += rgba[i + 1] as u32;
+                    b += rgba[i + 2] as u32;
+                    a += rgba[i + 3] as u32;
+                    n += 1;
+                }
+            }
+            let n = n.max(1);
+            let o = ((dy * nw + dx) * 4) as usize;
+            out[o] = (r / n) as u8;
+            out[o + 1] = (g / n) as u8;
+            out[o + 2] = (b / n) as u8;
+            out[o + 3] = (a / n) as u8;
+        }
+    }
+    (nw, nh, out)
+}
+
+/// Lado máximo para PREVIEW.
+const PREVIEW_MAXDIM: u32 = 1000;
+
+/// Decodifica (y reduce si preview) una imagen. FINAL = resolución completa.
+fn decode_image(name: &str, preview: bool) -> Result<(u32, u32, Vec<u8>), String> {
+    let (w, h, rgba) = decode_png(name)?;
+    if preview {
+        Ok(downscale_max(w, h, rgba, PREVIEW_MAXDIM))
+    } else {
+        Ok((w, h, rgba))
+    }
+}
+
+/// Clave de caché: por `src` Y calidad (preview/final no comparten buffer).
+fn cache_key(src: &str, preview: bool) -> String {
+    format!("{}|{}", src, if preview { "preview" } else { "final" })
+}
+
 /// Petición completa de render (un único objeto desde el frontend).
 #[derive(Deserialize)]
 struct RenderReq {
@@ -73,6 +130,14 @@ struct RenderReq {
     /// NUEVO (aditivo): overrides por hoja física.
     #[serde(default)]
     page_overrides: Vec<PageOverrideReq>,
+    /// Calidad de imágenes para el PDF: "preview" (reducidas ~1000px, PDF ligero) o
+    /// "final" (originales a resolución completa). Solo afecta el buffer, no la geometría.
+    #[serde(default = "default_quality")]
+    quality: String,
+}
+
+fn default_quality() -> String {
+    "preview".to_string()
 }
 
 /// Un inserto del nuevo modelo (varios por página, cada uno con su config).
@@ -172,13 +237,15 @@ fn normalize_items(req: &RenderReq) -> Vec<InsItem> {
     }
 }
 
-/// Decodifica y cachea los PNG de silueta que falten.
-fn ensure_cache(cache: &mut HashMap<String, (u32, u32, Vec<u8>)>, items: &[InsItem]) -> Result<(), String> {
+/// Decodifica y cachea (lazy) las imágenes que falten, en la calidad pedida. Solo toca
+/// imágenes de insertos presentes en `items` (= páginas incluidas).
+fn ensure_cache(cache: &mut HashMap<String, (u32, u32, Vec<u8>)>, items: &[InsItem], preview: bool) -> Result<(), String> {
     for it in items {
         if let Some(s) = &it.sil {
-            if !cache.contains_key(&s.src) {
-                let decoded = decode_png(&s.src)?;
-                cache.insert(s.src.clone(), decoded);
+            let key = cache_key(&s.src, preview);
+            if !cache.contains_key(&key) {
+                let decoded = decode_image(&s.src, preview)?;
+                cache.insert(key, decoded);
             }
         }
     }
@@ -192,16 +259,8 @@ fn render_document(state: State<AppState>, req: RenderReq) -> Result<DocResponse
     let mut cache = state.png_cache.lock().map_err(|_| "lock png".to_string())?;
 
     let items = normalize_items(&req);
-
-    // Decodifica (cachea) todos los PNG de silueta necesarios.
-    for it in &items {
-        if let Some(s) = &it.sil {
-            if !cache.contains_key(&s.src) {
-                let decoded = decode_png(&s.src)?;
-                cache.insert(s.src.clone(), decoded);
-            }
-        }
-    }
+    // El raster (PNG) usa SIEMPRE resolución completa (fidelidad/tests de píxeles).
+    ensure_cache(&mut cache, &items, false)?;
 
     // Construye los InsertInput (SilParams referencia el rgba cacheado).
     let insert_inputs: Vec<InsertInput> = items
@@ -209,7 +268,7 @@ fn render_document(state: State<AppState>, req: RenderReq) -> Result<DocResponse
         .map(|it| {
             // Píxeles (desde el cache) e info de silueta van por separado ahora.
             let image = it.sil.as_ref().map(|s| {
-                let (w, h, rgba) = &cache[&s.src];
+                let (w, h, rgba) = &cache[&cache_key(&s.src, false)];
                 ImageData { rgba, w: *w, h: *h }
             });
             let sil = it.sil.as_ref().map(|s| SilParams {
@@ -274,14 +333,15 @@ fn render_pdf(state: State<AppState>, req: RenderReq) -> Result<PdfResponse, Str
     let mut ts = state.ts.lock().map_err(|_| "lock envenenado".to_string())?;
     let mut cache = state.png_cache.lock().map_err(|_| "lock png".to_string())?;
 
+    let preview = req.quality != "final"; // default y cualquier valor != final → preview
     let items = normalize_items(&req);
-    ensure_cache(&mut cache, &items)?;
+    ensure_cache(&mut cache, &items, preview)?;
 
     let insert_inputs: Vec<InsertInput> = items
         .iter()
         .map(|it| {
             let image = it.sil.as_ref().map(|s| {
-                let (w, h, rgba) = &cache[&s.src];
+                let (w, h, rgba) = &cache[&cache_key(&s.src, preview)];
                 ImageData { rgba, w: *w, h: *h }
             });
             let sil = it.sil.as_ref().map(|s| SilParams {
@@ -291,9 +351,12 @@ fn render_pdf(state: State<AppState>, req: RenderReq) -> Result<PdfResponse, Str
         })
         .collect();
 
+    let overrides: Vec<PageOverride> =
+        req.page_overrides.iter().map(|o| PageOverride { page: o.page, no_folio: o.no_folio }).collect();
+
     let opts = RenderOpts { justify: req.justify, hyphenate: req.hyphenate, widows: req.widows, debug: req.debug };
 
-    let bytes = render::render_document_pdf(&mut ts, &req.page, &opts, &req.chapters, &req.folio, &req.opening, &insert_inputs)?;
+    let bytes = render::render_document_pdf(&mut ts, &req.page, &opts, &req.chapters, &req.folio, &req.opening, &insert_inputs, &overrides)?;
 
     // Cuenta de hojas barata (mismo layout) para que el frontend dimensione el visor.
     let pages = render::paginate(&mut ts, &req.page, &opts, &req.chapters, &req.folio, &req.opening, &insert_inputs)

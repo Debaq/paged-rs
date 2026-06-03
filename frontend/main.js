@@ -56,6 +56,8 @@ function newInsert(page, mode, pos, w, h) {
 const state = {
   // render: PDF vectorial (krilla backend + pdf.js viewer) o PNG raster.
   pdfMode: true,
+  // calidad de imágenes del PDF: "preview" (livianas) o "final" (resolución completa).
+  quality: "preview",
   // documento
   justify: true, hyphenate: true, widows: true, debug: true,
   folio: {
@@ -240,6 +242,7 @@ function buildReq() {
     },
     inserts: state.inserts.map(insertReq),
     page_overrides: [],
+    quality: state.quality,
   };
 }
 
@@ -550,6 +553,14 @@ const syncModeBtn = () => (modeBtn.textContent = state.pdfMode ? "◆ PDF (vivo)
 syncModeBtn();
 modeBtn.addEventListener("click", () => { state.pdfMode = !state.pdfMode; syncModeBtn(); render(); });
 document.body.appendChild(modeBtn);
+
+// Toggle calidad de imágenes (solo PDF).
+const qualBtn = document.createElement("button");
+qualBtn.style.cssText = "position:fixed;top:8px;right:140px;z-index:50;padding:6px 12px;font-weight:600;";
+const syncQualBtn = () => (qualBtn.textContent = state.quality === "final" ? "🖼 img: FINAL" : "🖼 img: preview");
+syncQualBtn();
+qualBtn.addEventListener("click", () => { state.quality = state.quality === "final" ? "preview" : "final"; syncQualBtn(); if (state.pdfMode) render(); });
+document.body.appendChild(qualBtn);
 
 syncControls();
 markActive();
