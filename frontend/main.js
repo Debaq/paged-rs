@@ -339,7 +339,8 @@ async function renderPdf() {
         div.className = "page";
         div.id = `pg-${globalN}`;
         div.dataset.ci = c.ci; div.dataset.local = i + 1;
-        div.style.cssText = `width:${W}px;height:${H}px;margin:0 auto 14px;background:#fff`;
+        // max-width:none anula el cap heredado de `.page` (modo PNG) que deformaba el aspecto.
+        div.style.cssText = `width:${W}px;height:${H}px;max-width:none;margin:0 auto 14px;background:#fff`;
         stage.appendChild(div);
         pageIO.observe(div);
         if (i === 0) {
