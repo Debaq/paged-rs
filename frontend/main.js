@@ -54,6 +54,8 @@ function newInsert(page, mode, pos, w, h) {
 }
 
 const state = {
+  // render: PDF vectorial (krilla backend + pdf.js viewer) o PNG raster.
+  pdfMode: true,
   // documento
   justify: true, hyphenate: true, widows: true, debug: true,
   folio: {
@@ -220,7 +222,139 @@ function insertReq(c) {
   };
 }
 
+// Arma el `req` (compartido por el camino PNG y el PDF).
+function buildReq() {
+  const first = insertReq(state.inserts[0]); // campos legacy (compat de contrato)
+  return {
+    page: PAGE,
+    spec: first.spec, image_page: first.page, caption: first.caption, split_columns: first.split_columns,
+    silhouette: first.silhouette, image_src: first.image_src, alpha_threshold: first.alpha_threshold,
+    silhouette_infiltrate: first.silhouette_infiltrate, silhouette_block: first.silhouette_block,
+    silhouette_mode: first.silhouette_mode, silhouette_epsilon: first.silhouette_epsilon,
+    justify: state.justify, hyphenate: state.hyphenate, widows: state.widows, debug: state.debug,
+    chapters: CHAPTERS, folio: state.folio,
+    opening: {
+      enabled: state.opening.enabled, sink: state.opening.sink, label_gap: state.opening.label_gap, show_folio: state.opening.show_folio,
+      capital: { ...state.opening.capital },
+      elements: state.opening.elements.map((e) => ({ kind: e.kind, text: e.kind === "labeled" ? state.opening.label : "", font_size: e.font_size, style: e.style, align: e.align, space_before: 2, space_after: 8 })),
+    },
+    inserts: state.inserts.map(insertReq),
+    page_overrides: [],
+  };
+}
+
+// Dispatcher: PDF (vivo, vectorial, virtualizado) o PNG (raster, fidelidad pixel).
 async function render() {
+  if (state.pdfMode) return renderPdf();
+  return renderPng();
+}
+
+// ---------------- Camino PDF (pdf.js + virtualización) ----------------
+let pdfjsLib = null;
+async function ensurePdfjs() {
+  if (pdfjsLib) return pdfjsLib;
+  pdfjsLib = await import("./assets/pdfjs/pdf.min.mjs");
+  pdfjsLib.GlobalWorkerOptions.workerSrc = "./assets/pdfjs/pdf.worker.min.mjs";
+  return pdfjsLib;
+}
+function b64ToBytes(dataUrl) {
+  const b64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+let pdfRenderToken = 0;
+async function renderPdf() {
+  const myToken = ++pdfRenderToken;
+  try {
+    const lib = await ensurePdfjs();
+    const t0 = performance.now();
+    const res = await invoke("render_pdf", { req: buildReq() });
+    if (myToken !== pdfRenderToken) return; // llegó otro render más nuevo
+    const doc = await lib.getDocument({ data: b64ToBytes(res.pdf) }).promise;
+    if (myToken !== pdfRenderToken) return;
+    const ms = Math.round(performance.now() - t0);
+
+    stage.innerHTML = "";
+    const navBody = $("nav_index");
+    navBody.innerHTML = "";
+
+    // Ancho objetivo de render = ancho del stage (menos padding) acotado.
+    const scaleCss = Math.min(1, (stage.clientWidth - 40) / res.width);
+
+    // Virtualización: un placeholder por hoja; se rasteriza solo al acercarse al viewport.
+    const io = new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        const div = e.target;
+        if (e.isIntersecting) drawPage(doc, div, scaleCss, myToken);
+        else releasePage(div); // libera canvas fuera de vista (memoria acotada)
+      }
+    }, { root: stage, rootMargin: "1200px 0px" });
+
+    for (let n = 1; n <= res.pages; n++) {
+      const div = document.createElement("div");
+      div.className = "page";
+      div.id = `pg-${n}`;
+      div.dataset.page = n;
+      div.style.width = res.width * scaleCss + "px";
+      div.style.height = res.height * scaleCss + "px";
+      div.style.margin = "0 auto 14px";
+      div.style.background = "#fff";
+      stage.appendChild(div);
+      io.observe(div);
+
+      const btn = document.createElement("button");
+      btn.className = "navpage";
+      btn.textContent = `hoja ${n}`;
+      btn.addEventListener("click", () => document.getElementById(`pg-${n}`).scrollIntoView({ behavior: "smooth", block: "start" }));
+      navBody.appendChild(btn);
+    }
+
+    info.textContent =
+      `MODO PDF (vectorial, virtualizado)\n` +
+      `insertos: ${state.inserts.length}  ·  hojas: ${res.pages}\n` +
+      `PDF: ${(res.pdf.length / 1.37 / 1048576).toFixed(2)} MB  ·  ${ms} ms`;
+  } catch (e) {
+    info.textContent = "ERROR PDF: " + e;
+    console.error(e);
+  }
+}
+
+async function drawPage(doc, div, scaleCss, token) {
+  if (div.dataset.rendered === "1" || div.dataset.rendering === "1") return;
+  div.dataset.rendering = "1";
+  try {
+    const n = parseInt(div.dataset.page, 10);
+    const page = await doc.getPage(n);
+    if (token !== pdfRenderToken) return;
+    const dpr = window.devicePixelRatio || 1;
+    const viewport = page.getViewport({ scale: scaleCss * dpr });
+    const canvas = document.createElement("canvas");
+    canvas.width = viewport.width;
+    canvas.height = viewport.height;
+    canvas.style.width = "100%";
+    canvas.style.height = "100%";
+    canvas.style.display = "block";
+    await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
+    if (token !== pdfRenderToken) return;
+    div.innerHTML = "";
+    div.appendChild(canvas);
+    div.dataset.rendered = "1";
+  } finally {
+    div.dataset.rendering = "0";
+  }
+}
+function releasePage(div) {
+  if (div.dataset.rendered === "1") {
+    div.innerHTML = "";
+    div.dataset.rendered = "0";
+  }
+}
+
+// ---------------- Camino PNG (original) ----------------
+async function renderPng() {
   try {
     const first = insertReq(state.inserts[0]); // campos legacy (compat de contrato)
     const req = {
@@ -408,6 +542,14 @@ $("op_label").addEventListener("input", (e) => { state.opening.label = e.target.
 // tabs del índice
 $("tab_index").addEventListener("click", () => { $("nav_index").style.display = ""; $("nav_images").style.display = "none"; $("tab_index").classList.add("active"); $("tab_images").classList.remove("active"); });
 $("tab_images").addEventListener("click", () => { $("nav_index").style.display = "none"; $("nav_images").style.display = ""; $("tab_images").classList.add("active"); $("tab_index").classList.remove("active"); });
+
+// Toggle PDF/PNG (flotante).
+const modeBtn = document.createElement("button");
+modeBtn.style.cssText = "position:fixed;top:8px;right:10px;z-index:50;padding:6px 12px;font-weight:600;";
+const syncModeBtn = () => (modeBtn.textContent = state.pdfMode ? "◆ PDF (vivo)" : "▦ PNG (raster)");
+syncModeBtn();
+modeBtn.addEventListener("click", () => { state.pdfMode = !state.pdfMode; syncModeBtn(); render(); });
+document.body.appendChild(modeBtn);
 
 syncControls();
 markActive();

@@ -140,13 +140,9 @@ struct DocResponse {
     has_caption: bool,
 }
 
-/// Resuelve la geometría, fluye el texto en N hojas y devuelve un PNG por hoja.
-#[tauri::command]
-fn render_document(state: State<AppState>, req: RenderReq) -> Result<DocResponse, String> {
-    let mut ts = state.ts.lock().map_err(|_| "lock envenenado".to_string())?;
-    let mut cache = state.png_cache.lock().map_err(|_| "lock png".to_string())?;
-
-    // Normaliza a una lista de insertos (legacy -> uno; si no, los de la lista).
+/// Normaliza la petición a una lista de insertos (legacy → uno; si no, los de la lista).
+/// Compartido por `render_document` (PNG) y `render_pdf`.
+fn normalize_items(req: &RenderReq) -> Vec<InsItem> {
     let to_sil = |silhouette: bool, src: &str, thr: u8, infil: bool, block: BlockMode, mode: SilMode, eps: f32| {
         if silhouette && !src.trim().is_empty() {
             Some(SilCfg { src: src.to_string(), threshold: thr, mode, epsilon: eps, infiltrate: infil, block })
@@ -154,7 +150,7 @@ fn render_document(state: State<AppState>, req: RenderReq) -> Result<DocResponse
             None
         }
     };
-    let items: Vec<InsItem> = if req.inserts.is_empty() {
+    if req.inserts.is_empty() {
         vec![InsItem {
             page: req.image_page.max(1),
             spec: req.spec,
@@ -173,7 +169,29 @@ fn render_document(state: State<AppState>, req: RenderReq) -> Result<DocResponse
                 sil: to_sil(r.silhouette, &r.image_src, r.alpha_threshold, r.silhouette_infiltrate, r.silhouette_block, r.silhouette_mode, r.silhouette_epsilon),
             })
             .collect()
-    };
+    }
+}
+
+/// Decodifica y cachea los PNG de silueta que falten.
+fn ensure_cache(cache: &mut HashMap<String, (u32, u32, Vec<u8>)>, items: &[InsItem]) -> Result<(), String> {
+    for it in items {
+        if let Some(s) = &it.sil {
+            if !cache.contains_key(&s.src) {
+                let decoded = decode_png(&s.src)?;
+                cache.insert(s.src.clone(), decoded);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Resuelve la geometría, fluye el texto en N hojas y devuelve un PNG por hoja.
+#[tauri::command]
+fn render_document(state: State<AppState>, req: RenderReq) -> Result<DocResponse, String> {
+    let mut ts = state.ts.lock().map_err(|_| "lock envenenado".to_string())?;
+    let mut cache = state.png_cache.lock().map_err(|_| "lock png".to_string())?;
+
+    let items = normalize_items(&req);
 
     // Decodifica (cachea) todos los PNG de silueta necesarios.
     for it in &items {
@@ -240,12 +258,64 @@ fn render_document(state: State<AppState>, req: RenderReq) -> Result<DocResponse
     Ok(DocResponse { pages, image_page, width: req.page.width, height: req.page.height, visual, frame_rect, exclusion, has_caption })
 }
 
+#[derive(Serialize)]
+struct PdfResponse {
+    /// data-URL `application/pdf` listo para pdf.js.
+    pdf: String,
+    pages: usize,
+    width: f32,
+    height: f32,
+}
+
+/// Igual que `render_document` pero emite UN PDF vectorial (krilla) en vez de N PNG.
+/// Es el camino para libros grandes (>600 hojas): un archivo, no N imágenes en el DOM.
+#[tauri::command]
+fn render_pdf(state: State<AppState>, req: RenderReq) -> Result<PdfResponse, String> {
+    let mut ts = state.ts.lock().map_err(|_| "lock envenenado".to_string())?;
+    let mut cache = state.png_cache.lock().map_err(|_| "lock png".to_string())?;
+
+    let items = normalize_items(&req);
+    ensure_cache(&mut cache, &items)?;
+
+    let insert_inputs: Vec<InsertInput> = items
+        .iter()
+        .map(|it| {
+            let image = it.sil.as_ref().map(|s| {
+                let (w, h, rgba) = &cache[&s.src];
+                ImageData { rgba, w: *w, h: *h }
+            });
+            let sil = it.sil.as_ref().map(|s| SilParams {
+                threshold: s.threshold, swap: it.spec.gutter.left, mode: s.mode, epsilon: s.epsilon, infiltrate: s.infiltrate, block: s.block,
+            });
+            InsertInput { page: it.page, spec: it.spec, caption: it.caption.clone(), columns: it.columns, image, sil }
+        })
+        .collect();
+
+    let opts = RenderOpts { justify: req.justify, hyphenate: req.hyphenate, widows: req.widows, debug: req.debug };
+
+    let bytes = render::render_document_pdf(&mut ts, &req.page, &opts, &req.chapters, &req.folio, &req.opening, &insert_inputs)?;
+
+    // Cuenta de hojas barata (mismo layout) para que el frontend dimensione el visor.
+    let pages = render::paginate(&mut ts, &req.page, &opts, &req.chapters, &req.folio, &req.opening, &insert_inputs)
+        .iter()
+        .map(|s| s.page_count)
+        .sum();
+
+    let b64 = base64::engine::general_purpose::STANDARD;
+    Ok(PdfResponse {
+        pdf: format!("data:application/pdf;base64,{}", b64.encode(&bytes)),
+        pages,
+        width: req.page.width,
+        height: req.page.height,
+    })
+}
+
 fn main() {
     let ts = Typesetter::new(18.0, 26.0);
 
     tauri::Builder::default()
         .manage(AppState { ts: Mutex::new(ts), png_cache: Mutex::new(HashMap::new()) })
-        .invoke_handler(tauri::generate_handler![render_document])
+        .invoke_handler(tauri::generate_handler![render_document, render_pdf])
         .run(tauri::generate_context!())
         .expect("error al arrancar la app Tauri");
 }
