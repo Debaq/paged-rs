@@ -252,6 +252,24 @@ fn ensure_cache(cache: &mut HashMap<String, (u32, u32, Vec<u8>)>, items: &[InsIt
     Ok(())
 }
 
+/// Construye los `InsertInput` leyendo los píxeles del caché (en la calidad dada).
+/// Comparte el armado entre todos los comandos (PNG/PDF/capítulo).
+fn build_inputs<'a>(items: &'a [InsItem], cache: &'a HashMap<String, (u32, u32, Vec<u8>)>, preview: bool) -> Vec<InsertInput<'a>> {
+    items
+        .iter()
+        .map(|it| {
+            let image = it.sil.as_ref().map(|s| {
+                let (w, h, rgba) = &cache[&cache_key(&s.src, preview)];
+                ImageData { rgba, w: *w, h: *h }
+            });
+            let sil = it.sil.as_ref().map(|s| SilParams {
+                threshold: s.threshold, swap: it.spec.gutter.left, mode: s.mode, epsilon: s.epsilon, infiltrate: s.infiltrate, block: s.block,
+            });
+            InsertInput { page: it.page, spec: it.spec, caption: it.caption.clone(), columns: it.columns, image, sil }
+        })
+        .collect()
+}
+
 /// Resuelve la geometría, fluye el texto en N hojas y devuelve un PNG por hoja.
 #[tauri::command]
 fn render_document(state: State<AppState>, req: RenderReq) -> Result<DocResponse, String> {
@@ -261,22 +279,7 @@ fn render_document(state: State<AppState>, req: RenderReq) -> Result<DocResponse
     let items = normalize_items(&req);
     // El raster (PNG) usa SIEMPRE resolución completa (fidelidad/tests de píxeles).
     ensure_cache(&mut cache, &items, false)?;
-
-    // Construye los InsertInput (SilParams referencia el rgba cacheado).
-    let insert_inputs: Vec<InsertInput> = items
-        .iter()
-        .map(|it| {
-            // Píxeles (desde el cache) e info de silueta van por separado ahora.
-            let image = it.sil.as_ref().map(|s| {
-                let (w, h, rgba) = &cache[&cache_key(&s.src, false)];
-                ImageData { rgba, w: *w, h: *h }
-            });
-            let sil = it.sil.as_ref().map(|s| SilParams {
-                threshold: s.threshold, swap: it.spec.gutter.left, mode: s.mode, epsilon: s.epsilon, infiltrate: s.infiltrate, block: s.block,
-            });
-            InsertInput { page: it.page, spec: it.spec, caption: it.caption.clone(), columns: it.columns, image, sil }
-        })
-        .collect();
+    let insert_inputs = build_inputs(&items, &cache, false);
 
     let overrides: Vec<PageOverride> =
         req.page_overrides.iter().map(|o| PageOverride { page: o.page, no_folio: o.no_folio }).collect();
@@ -336,20 +339,7 @@ fn render_pdf(state: State<AppState>, req: RenderReq) -> Result<PdfResponse, Str
     let preview = req.quality != "final"; // default y cualquier valor != final → preview
     let items = normalize_items(&req);
     ensure_cache(&mut cache, &items, preview)?;
-
-    let insert_inputs: Vec<InsertInput> = items
-        .iter()
-        .map(|it| {
-            let image = it.sil.as_ref().map(|s| {
-                let (w, h, rgba) = &cache[&cache_key(&s.src, preview)];
-                ImageData { rgba, w: *w, h: *h }
-            });
-            let sil = it.sil.as_ref().map(|s| SilParams {
-                threshold: s.threshold, swap: it.spec.gutter.left, mode: s.mode, epsilon: s.epsilon, infiltrate: s.infiltrate, block: s.block,
-            });
-            InsertInput { page: it.page, spec: it.spec, caption: it.caption.clone(), columns: it.columns, image, sil }
-        })
-        .collect();
+    let insert_inputs = build_inputs(&items, &cache, preview);
 
     let overrides: Vec<PageOverride> =
         req.page_overrides.iter().map(|o| PageOverride { page: o.page, no_folio: o.no_folio }).collect();
@@ -373,12 +363,63 @@ fn render_pdf(state: State<AppState>, req: RenderReq) -> Result<PdfResponse, Str
     })
 }
 
+#[derive(Serialize)]
+struct SpanDto {
+    chapter_index: usize,
+    start_number: i32,
+    page_count: usize,
+}
+
+/// Paginación barata del libro (solo layout) → offset y nº de hojas por capítulo.
+/// El frontend lo usa para armar placeholders y saber el `start_number` de cada cap,
+/// base del render incremental por capítulo.
+#[tauri::command]
+fn paginate_doc(state: State<AppState>, req: RenderReq) -> Result<Vec<SpanDto>, String> {
+    let mut ts = state.ts.lock().map_err(|_| "lock envenenado".to_string())?;
+    let mut cache = state.png_cache.lock().map_err(|_| "lock png".to_string())?;
+    let preview = req.quality != "final";
+    let items = normalize_items(&req);
+    ensure_cache(&mut cache, &items, preview)?;
+    let insert_inputs = build_inputs(&items, &cache, preview);
+    let opts = RenderOpts { justify: req.justify, hyphenate: req.hyphenate, widows: req.widows, debug: req.debug };
+    let spans = render::paginate(&mut ts, &req.page, &opts, &req.chapters, &req.folio, &req.opening, &insert_inputs)
+        .into_iter()
+        .map(|s| SpanDto { chapter_index: s.chapter_index, start_number: s.start_number, page_count: s.page_count })
+        .collect();
+    Ok(spans)
+}
+
+/// Renderiza UN capítulo a su PDF, arrancando en `start_number`. `req.chapters` debe
+/// traer EXACTAMENTE ese capítulo y `req.inserts` con páginas LOCALES (el frontend las
+/// rebasa). Es el camino del re-render incremental: editar un cap → solo esto corre.
+#[tauri::command]
+fn render_chapter(state: State<AppState>, req: RenderReq, start_number: i32) -> Result<PdfResponse, String> {
+    let mut ts = state.ts.lock().map_err(|_| "lock envenenado".to_string())?;
+    let mut cache = state.png_cache.lock().map_err(|_| "lock png".to_string())?;
+    let preview = req.quality != "final";
+    let items = normalize_items(&req);
+    ensure_cache(&mut cache, &items, preview)?;
+    let insert_inputs = build_inputs(&items, &cache, preview);
+    let opts = RenderOpts { justify: req.justify, hyphenate: req.hyphenate, widows: req.widows, debug: req.debug };
+
+    let chapter = req.chapters.first().ok_or("render_chapter: req.chapters vacío")?;
+    let bytes = render::render_chapter_pdf(&mut ts, &req.page, &opts, chapter, &req.folio, &req.opening, &insert_inputs, start_number)?;
+
+    let b64 = base64::engine::general_purpose::STANDARD;
+    Ok(PdfResponse {
+        pdf: format!("data:application/pdf;base64,{}", b64.encode(&bytes)),
+        pages: 0, // el frontend usa pdf.js doc.numPages (autoritativo)
+        width: req.page.width,
+        height: req.page.height,
+    })
+}
+
 fn main() {
     let ts = Typesetter::new(18.0, 26.0);
 
     tauri::Builder::default()
         .manage(AppState { ts: Mutex::new(ts), png_cache: Mutex::new(HashMap::new()) })
-        .invoke_handler(tauri::generate_handler![render_document, render_pdf])
+        .invoke_handler(tauri::generate_handler![render_document, render_pdf, paginate_doc, render_chapter])
         .run(tauri::generate_context!())
         .expect("error al arrancar la app Tauri");
 }

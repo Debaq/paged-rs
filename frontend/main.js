@@ -246,13 +246,16 @@ function buildReq() {
   };
 }
 
-// Dispatcher: PDF (vivo, vectorial, virtualizado) o PNG (raster, fidelidad pixel).
+// Dispatcher: PDF (vivo, vectorial, por capítulo) o PNG (raster, fidelidad pixel).
 async function render() {
   if (state.pdfMode) return renderPdf();
   return renderPng();
 }
 
-// ---------------- Camino PDF (pdf.js + virtualización) ----------------
+// ====================== Camino PDF: render por capítulo ======================
+// A2 caché por cap (hash contenido+config) · B2 viewport-first · B3 prefetch vecinos ·
+// B5 cancelar renders viejos · D1 sin parpadeo (canvas viejo hasta nuevo listo) ·
+// D2 ancla de scroll. El motor (krilla) emite UN PDF por capítulo; pdf.js lo pinta.
 let pdfjsLib = null;
 async function ensurePdfjs() {
   if (pdfjsLib) return pdfjsLib;
@@ -268,91 +271,165 @@ function b64ToBytes(dataUrl) {
   return bytes;
 }
 
+// caché por capítulo: ci -> { hash, doc, loading: Promise|null }
+const chapterCache = new Map();
 let pdfRenderToken = 0;
+let pageIO = null;
+let curChapters = []; // metadatos vigentes: {ci, start, count, physStart}
+
+// Firma de la config global (cambia => invalida TODOS los capítulos).
+function cfgSig() {
+  return JSON.stringify({ page: PAGE, folio: state.folio, opening: state.opening, justify: state.justify, hyphenate: state.hyphenate, widows: state.widows, debug: state.debug, quality: state.quality });
+}
+// Insertos de un capítulo, con páginas LOCALes (rebasadas a su rango físico).
+function localInserts(c) {
+  return state.inserts
+    .filter((ins) => ins.page >= c.physStart && ins.page < c.physStart + c.count)
+    .map((ins) => { const r = insertReq(ins); r.page = ins.page - c.physStart + 1; return r; });
+}
+function hashFor(c) {
+  return JSON.stringify({ chap: CHAPTERS[c.ci], start: c.start, cfg: cfgSig(), ins: localInserts(c) });
+}
+// req de UN capítulo (1 chapter + insertos locales) para render_chapter.
+function chapterReqFor(c) {
+  return { ...buildReq(), chapters: [CHAPTERS[c.ci]], inserts: localInserts(c) };
+}
+
+// Página superior visible (ancla para D2).
+function currentTopPage() {
+  const kids = stage.children;
+  for (const div of kids) {
+    if (div.offsetTop + div.offsetHeight - stage.scrollTop > 0) return div.id;
+  }
+  return null;
+}
+
 async function renderPdf() {
-  const myToken = ++pdfRenderToken;
+  const token = ++pdfRenderToken;
   try {
-    const lib = await ensurePdfjs();
+    await ensurePdfjs();
     const t0 = performance.now();
-    const res = await invoke("render_pdf", { req: buildReq() });
-    if (myToken !== pdfRenderToken) return; // llegó otro render más nuevo
-    const doc = await lib.getDocument({ data: b64ToBytes(res.pdf) }).promise;
-    if (myToken !== pdfRenderToken) return;
-    const ms = Math.round(performance.now() - t0);
+    const anchor = currentTopPage(); // D2
+    const req = buildReq();
+    const spans = await invoke("paginate_doc", { req });
+    if (token !== pdfRenderToken) return;
 
+    // Offsets físicos por capítulo.
+    let phys = 1;
+    curChapters = spans.map((s) => { const o = { ci: s.chapter_index, start: s.start_number, count: s.page_count, physStart: phys }; phys += s.page_count; return o; });
+    const totalPages = phys - 1;
+
+    const scaleCss = Math.min(1, (stage.clientWidth - 40) / req.page.width);
+    const W = req.page.width * scaleCss, H = req.page.height * scaleCss;
+
+    // Reconstruir placeholders + nav.
+    if (pageIO) pageIO.disconnect();
+    pageIO = new IntersectionObserver(onPageIntersect, { root: stage, rootMargin: "1500px 0px" });
     stage.innerHTML = "";
-    const navBody = $("nav_index");
-    navBody.innerHTML = "";
+    const navBody = $("nav_index"); navBody.innerHTML = "";
 
-    // Ancho objetivo de render = ancho del stage (menos padding) acotado.
-    const scaleCss = Math.min(1, (stage.clientWidth - 40) / res.width);
-
-    // Virtualización: un placeholder por hoja; se rasteriza solo al acercarse al viewport.
-    const io = new IntersectionObserver((entries) => {
-      for (const e of entries) {
-        const div = e.target;
-        if (e.isIntersecting) drawPage(doc, div, scaleCss, myToken);
-        else releasePage(div); // libera canvas fuera de vista (memoria acotada)
+    for (const c of curChapters) {
+      const ch = document.createElement("div");
+      ch.className = "navchap";
+      ch.textContent = (CHAPTERS[c.ci] && CHAPTERS[c.ci].title) || `Capítulo ${c.ci + 1}`;
+      navBody.appendChild(ch);
+      for (let i = 0; i < c.count; i++) {
+        const globalN = c.physStart + i;
+        const div = document.createElement("div");
+        div.className = "page";
+        div.id = `pg-${globalN}`;
+        div.dataset.ci = c.ci; div.dataset.local = i + 1;
+        div.style.cssText = `width:${W}px;height:${H}px;margin:0 auto 14px;background:#fff`;
+        stage.appendChild(div);
+        pageIO.observe(div);
+        if (i === 0) {
+          const btn = document.createElement("button");
+          btn.className = "navpage";
+          btn.textContent = `cap ${c.ci + 1} · hoja ${globalN}`;
+          btn.addEventListener("click", () => document.getElementById(`pg-${globalN}`).scrollIntoView({ behavior: "smooth", block: "start" }));
+          navBody.appendChild(btn);
+        }
       }
-    }, { root: stage, rootMargin: "1200px 0px" });
-
-    for (let n = 1; n <= res.pages; n++) {
-      const div = document.createElement("div");
-      div.className = "page";
-      div.id = `pg-${n}`;
-      div.dataset.page = n;
-      div.style.width = res.width * scaleCss + "px";
-      div.style.height = res.height * scaleCss + "px";
-      div.style.margin = "0 auto 14px";
-      div.style.background = "#fff";
-      stage.appendChild(div);
-      io.observe(div);
-
-      const btn = document.createElement("button");
-      btn.className = "navpage";
-      btn.textContent = `hoja ${n}`;
-      btn.addEventListener("click", () => document.getElementById(`pg-${n}`).scrollIntoView({ behavior: "smooth", block: "start" }));
-      navBody.appendChild(btn);
     }
 
-    info.textContent =
-      `MODO PDF (vectorial, virtualizado)\n` +
-      `insertos: ${state.inserts.length}  ·  hojas: ${res.pages}\n` +
-      `PDF: ${(res.pdf.length / 1.37 / 1048576).toFixed(2)} MB  ·  ${ms} ms`;
+    if (anchor) { const el = document.getElementById(anchor); if (el) el.scrollIntoView({ block: "start" }); } // D2
+
+    // B2: el IO ya dispara el render del/los capítulo(s) visibles primero. B3 prefetch:
+    // tras un tick, precargamos los vecinos del primer capítulo visible.
+    requestAnimationFrame(() => prefetchNeighbors(token));
+
+    const ms = Math.round(performance.now() - t0);
+    info.textContent = `MODO PDF · por capítulo\n${spans.length} caps · ${totalPages} hojas\npaginado ${ms} ms · img:${state.quality}`;
   } catch (e) {
     info.textContent = "ERROR PDF: " + e;
     console.error(e);
   }
 }
 
-async function drawPage(doc, div, scaleCss, token) {
+// Asegura el doc del capítulo `ci` (render_chapter + getDocument), con caché y dedupe.
+async function ensureChapter(ci, token) {
+  const c = curChapters.find((x) => x.ci === ci);
+  if (!c) return null;
+  const hash = hashFor(c);
+  const cached = chapterCache.get(ci);
+  if (cached && cached.hash === hash && cached.doc) return cached.doc;       // A2 reuse
+  if (cached && cached.hash === hash && cached.loading) return cached.loading; // dedupe en vuelo
+  const loading = (async () => {
+    const res = await invoke("render_chapter", { req: chapterReqFor(c), startNumber: c.start });
+    const doc = await pdfjsLib.getDocument({ data: b64ToBytes(res.pdf) }).promise;
+    chapterCache.set(ci, { hash, doc, loading: null });
+    return doc;
+  })();
+  chapterCache.set(ci, { hash, doc: null, loading });
+  return loading;
+}
+
+function onPageIntersect(entries) {
+  for (const e of entries) {
+    const div = e.target;
+    if (e.isIntersecting) drawPage(div, pdfRenderToken);
+    else if (div.dataset.rendered === "1" && div.dataset.keep !== "1") { div.dataset.rendered = "0"; } // libera al salir (mantiene canvas viejo como fallback visual)
+  }
+}
+
+async function drawPage(div, token) {
   if (div.dataset.rendered === "1" || div.dataset.rendering === "1") return;
   div.dataset.rendering = "1";
   try {
-    const n = parseInt(div.dataset.page, 10);
-    const page = await doc.getPage(n);
+    const ci = parseInt(div.dataset.ci, 10);
+    const local = parseInt(div.dataset.local, 10);
+    const doc = await ensureChapter(ci, token);
+    if (!doc || token !== pdfRenderToken) return;
+    if (local > doc.numPages) return; // recuento cambió; el próximo render reconcilia
+    const page = await doc.getPage(local);
     if (token !== pdfRenderToken) return;
     const dpr = window.devicePixelRatio || 1;
+    const scaleCss = div.clientWidth / page.getViewport({ scale: 1 }).width;
     const viewport = page.getViewport({ scale: scaleCss * dpr });
     const canvas = document.createElement("canvas");
-    canvas.width = viewport.width;
-    canvas.height = viewport.height;
-    canvas.style.width = "100%";
-    canvas.style.height = "100%";
-    canvas.style.display = "block";
+    canvas.width = viewport.width; canvas.height = viewport.height;
+    canvas.style.cssText = "width:100%;height:100%;display:block";
     await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
     if (token !== pdfRenderToken) return;
-    div.innerHTML = "";
-    div.appendChild(canvas);
+    div.replaceChildren(canvas); // D1: recién acá sacamos lo viejo, ya con el nuevo listo
     div.dataset.rendered = "1";
+  } catch (_) {
+    /* cancelado o página fuera de rango: ignorar */
   } finally {
     div.dataset.rendering = "0";
   }
 }
-function releasePage(div) {
-  if (div.dataset.rendered === "1") {
-    div.innerHTML = "";
-    div.dataset.rendered = "0";
+
+// B3: precarga los capítulos vecinos al primero visible (no dibuja, solo trae el doc).
+function prefetchNeighbors(token) {
+  if (token !== pdfRenderToken) return;
+  const top = currentTopPage();
+  if (!top) return;
+  const div = document.getElementById(top);
+  if (!div) return;
+  const ci = parseInt(div.dataset.ci, 10);
+  for (const n of [ci + 1, ci - 1]) {
+    if (curChapters.some((c) => c.ci === n)) ensureChapter(n, token);
   }
 }
 
@@ -561,6 +638,14 @@ const syncQualBtn = () => (qualBtn.textContent = state.quality === "final" ? "�
 syncQualBtn();
 qualBtn.addEventListener("click", () => { state.quality = state.quality === "final" ? "preview" : "final"; syncQualBtn(); if (state.pdfMode) render(); });
 document.body.appendChild(qualBtn);
+
+// B3: al scrollear, precargar vecinos del capítulo visible (debounced).
+let scrollTimer = null;
+stage.addEventListener("scroll", () => {
+  if (!state.pdfMode) return;
+  clearTimeout(scrollTimer);
+  scrollTimer = setTimeout(() => prefetchNeighbors(pdfRenderToken), 120);
+});
 
 syncControls();
 markActive();
