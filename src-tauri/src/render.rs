@@ -843,6 +843,52 @@ pub fn render_document_pdf(
     };
     layout_captions(ts, page, inserts, &mut resolved);
 
+    pdfize_pages(ts, page, chapters, folio, opening, &preps, &resolved, &pages, folio.number_start, page_overrides)
+}
+
+/// Renderiza UN capítulo a su propio PDF, como si arrancara en el folio `start_number`.
+/// Puro/stateless (igual que `render_chapter` del camino PNG): paridad/folios/espejo/
+/// blank-recto salen de `start_number`. Esta es la base del re-render INCREMENTAL del
+/// editor: editar un capítulo re-renderiza solo sus ~N hojas, no el libro entero.
+#[allow(clippy::too_many_arguments)]
+pub fn render_chapter_pdf(
+    ts: &mut Typesetter,
+    page: &PageConfig,
+    opts: &RenderOpts,
+    chapter: &Chapter,
+    folio: &FolioConfig,
+    opening: &OpeningConfig,
+    inserts: &[InsertInput],
+    start_number: i32,
+) -> Result<Vec<u8>, String> {
+    let cfg = flow_cfg(opts);
+    let chapters = std::slice::from_ref(chapter);
+    let (preps, chapflows, body_top, body_bottom) = prepare_chapters(ts, page, chapters, folio, opening);
+    let mut resolved = resolve_inserts(page, inserts);
+    let pages = {
+        let geom = geom_of(&resolved);
+        ts.flow_document(page, &geom, cfg, body_top, body_bottom, &chapflows, folio.chapter_start_recto, start_number)
+    };
+    layout_captions(ts, page, inserts, &mut resolved);
+    pdfize_pages(ts, page, chapters, folio, opening, &preps, &resolved, &pages, start_number, &[])
+}
+
+/// Núcleo de dibujo PDF compartido por libro-entero y por-capítulo: convierte páginas
+/// ya maquetadas en un PDF (mismo trazado que el raster, vía las capas de `PageOps`).
+/// La numeración arranca en `number_start` (folio de la 1ª hoja del slice).
+#[allow(clippy::too_many_arguments)]
+fn pdfize_pages(
+    ts: &mut Typesetter,
+    page: &PageConfig,
+    chapters: &[Chapter],
+    folio: &FolioConfig,
+    opening: &OpeningConfig,
+    preps: &[ChapterPrep],
+    resolved: &[Resolved],
+    pages: &[PageLayout],
+    number_start: i32,
+    page_overrides: &[PageOverride],
+) -> Result<Vec<u8>, String> {
     let no_folio: std::collections::HashSet<usize> =
         page_overrides.iter().filter(|o| o.no_folio).map(|o| o.page).collect();
 
@@ -871,7 +917,7 @@ pub fn render_document_pdf(
         let title = chapters.get(pl.chapter_index).map(|c| c.title.as_str()).unwrap_or("");
         let is_opening = opening.enabled && pl.is_chapter_start && !pl.is_blank;
         let meta = PageMeta {
-            number: idx as i32 + folio.number_start,
+            number: idx as i32 + number_start,
             chapter_title: title.to_string(),
             is_chapter_start: pl.is_chapter_start,
             is_blank: pl.is_blank,
