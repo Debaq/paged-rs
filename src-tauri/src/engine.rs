@@ -322,6 +322,9 @@ pub struct Typesetter {
     family: String,
     /// weight+style por rol [regular, bold, italic, bold-italic].
     roles: [FaceRole; 4],
+    /// Catálogo (rutas de las 4 faces) con el que se construyó. El backend PDF
+    /// lo necesita para cargar las MISMAS fuentes que usamos para medir.
+    catalog: FontCatalog,
 }
 
 impl Typesetter {
@@ -335,6 +338,7 @@ impl Typesetter {
     /// parseó (familia/weight/style), sin adivinar por nombre.
     pub fn with_catalog(font_size: f32, line_height: f32, catalog: FontCatalog) -> Self {
         // fontdb SOLO con nuestras 4 faces. Carga por archivo, en orden de rol.
+        let catalog_for_pdf = catalog.clone();
         let mut db = fontdb::Database::new();
         let mut roles = [FaceRole { weight: Weight::NORMAL, style: Style::Normal }; 4];
         let mut family = String::new();
@@ -369,6 +373,7 @@ impl Typesetter {
             measure_cache: HashMap::new(),
             family,
             roles,
+            catalog: catalog_for_pdf,
         };
         // Avance de un espacio ≈ ancho("a a") - ancho("aa") con la face regular.
         ts.space_w = (ts.raw_measure("a a", RunStyle::default())
@@ -379,6 +384,12 @@ impl Typesetter {
 
     pub fn metrics(&self) -> Metrics {
         self.scratch.metrics()
+    }
+
+    /// Catálogo con el que se construyó. El backend PDF lo usa para cargar las
+    /// MISMAS faces que medimos (evita el `repo_default()` hardcodeado).
+    pub fn catalog(&self) -> &FontCatalog {
+        &self.catalog
     }
 
     /// Mide el avance de un texto con un estilo dado (face del catálogo). Público para

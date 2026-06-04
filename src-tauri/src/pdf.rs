@@ -81,8 +81,7 @@ impl Faces {
     }
 }
 
-fn load_faces() -> Result<Faces, String> {
-    let cat = FontCatalog::repo_default();
+fn load_faces(cat: &FontCatalog) -> Result<Faces, String> {
     let load = |p: &std::path::Path| -> Result<Font, String> {
         let bytes = std::fs::read(p).map_err(|e| format!("leer fuente {p:?}: {e}"))?;
         Font::new(Arc::new(bytes).into(), 0).ok_or_else(|| format!("parsear fuente {p:?}"))
@@ -124,8 +123,9 @@ fn draw_rect(surface: &mut krilla::surface::Surface, r: &RectFill) {
 }
 
 /// Construye el PDF completo. `w`/`h` en unidades del motor (= puntos PDF).
-pub fn build_pdf(w: f32, h: f32, pages: Vec<PageOps>) -> Result<Vec<u8>, String> {
-    let faces = load_faces()?;
+/// `cat` = catálogo de fuentes (mismas faces que midió el `Typesetter`).
+pub fn build_pdf(w: f32, h: f32, pages: Vec<PageOps>, cat: &FontCatalog) -> Result<Vec<u8>, String> {
+    let faces = load_faces(cat)?;
     let mut doc = Document::new();
 
     for pg in pages {

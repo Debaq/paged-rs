@@ -955,7 +955,8 @@ fn pdfize_pages(
         page_ops.push(ops);
     }
 
-    crate::pdf::build_pdf(page.width, page.height, page_ops)
+    let catalog = ts.catalog().clone();
+    crate::pdf::build_pdf(page.width, page.height, page_ops, &catalog)
 }
 
 /// Paginación BARATA del libro (solo layout, sin rasterizar) → offset + nº de hojas
