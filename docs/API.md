@@ -222,10 +222,20 @@ const { pdf } = await invoke("render_chapter",{ req, startNumber: 1 });
       "thick_outside": true, "bracket_len": 12.0, "color": [40, 40, 40]
     },
     "caption_side": "none",           // none | top | bottom
-    "object_fit": "cover"             // fill | contain | cover  (opcional)
+    "object_fit": "cover",            // fill | contain | cover  (opcional)
+    "stack_dir": "vertical",          // vertical | horizontal  (opcional, default vertical)
+    "stack_gap": 16.0                 // separación px entre apilados  (opcional, default 16)
   }
 }
 ```
+
+**Apilado de varios insertos** (box/bleed): si dos o más insertos comparten **misma página +
+misma `position`**, el motor los reparte como un bloque (sin solaparse) en la dirección
+`stack_dir`, con `stack_gap` px entre cada uno; el bloque entero se ancla por `position` y el
+eje cruzado se alinea por su columna/fila. La dirección y el gap salen del PRIMER inserto del
+grupo (orden del array); el orden de apilado = orden del array. Ambos campos son opcionales
+(`#[serde(default)]`): omitirlos = apilado vertical con gap 16 → varios insertos en la misma
+posición ya NO se pisan, sin cambiar el JSON. `full_page`/`page_bleed` no se apilan.
 
 **Imagen vs silueta** (no confundir): la imagen se dibuja SIEMPRE que `image_src` no esté vacío.
 La silueta (`silhouette:true`) es solo un modo de exclusión opcional ENCIMA de esa imagen.
