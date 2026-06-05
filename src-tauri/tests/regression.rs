@@ -21,7 +21,7 @@ fn page() -> PageConfig {
     PageConfig { width: 620.0, height: 820.0, margin: 56.0, font_size: 18.0, line_height: 26.0, margins: Default::default() }
 }
 fn cfg(hyphenate: bool) -> FlowConfig {
-    FlowConfig { justify: true, hyphenate, left_min: 2, right_min: 3, max_consec_hyphen: 2, widow_orphan_min: 2 }
+    FlowConfig { justify: true, hyphenate, left_min: 2, right_min: 3, max_consec_hyphen: 2, widow_orphan_min: 2, indent: 0.0, para_gap: 11.7, smart_quotes: false }
 }
 fn no_frame() -> FrameSpec {
     FrameSpec { style: FrameStyle::None, offset: 0.0, thin: 1.5, thick: 4.0, sep: 3.0, thick_outside: true, bracket_len: 40.0, color: [0, 0, 0] }
@@ -62,7 +62,7 @@ fn decode(name: &str) -> (u32, u32, Vec<u8>) {
 }
 fn flow(ts: &mut Typesetter, geom: &[InsertGeom], cfg: FlowConfig, text: &str) -> Vec<PageLayout> {
     let p = page();
-    ts.flow_document(&p, geom, cfg, p.printable_top(), p.printable_bottom(), &[chapter(text)], false, 1)
+    ts.flow_document(&p, geom, cfg, p.printable_top(), p.printable_bottom(), &[chapter(text)], &[], &paged_rs::engine::SceneBreakConfig::default(), false, 1)
 }
 
 // --- CONTINUIDAD en cada modo del motor ---
@@ -88,7 +88,7 @@ fn continuity_no_hyphen() {
 fn continuity_box_hole_pos5() {
     let mut ts = Typesetter::new(18.0, 26.0);
     let text = format!("{BODY}\n\n{BODY}");
-    let pl = place_image(&page(), &box_spec(5, 200.0, 200.0));
+    let pl = place_image(&page(), &box_spec(5, 200.0, 200.0), true);
     let geom = [InsertGeom { page: 1, exclusion: pl.exclusion, silhouette: None, columns: false }];
     let pages = flow(&mut ts, &geom, cfg(true), &text);
     assert_eq!(reconstruct(&pages), source(&text));
@@ -98,7 +98,7 @@ fn continuity_box_hole_pos5() {
 fn continuity_columns_pos5() {
     let mut ts = Typesetter::new(18.0, 26.0);
     let text = format!("{BODY}\n\n{BODY}");
-    let pl = place_image(&page(), &box_spec(5, 200.0, 230.0));
+    let pl = place_image(&page(), &box_spec(5, 200.0, 230.0), true);
     let geom = [InsertGeom { page: 1, exclusion: pl.exclusion, silhouette: None, columns: true }];
     let pages = flow(&mut ts, &geom, cfg(true), &text);
     assert_eq!(reconstruct(&pages), source(&text));
@@ -109,9 +109,9 @@ fn continuity_silhouette_and_multi_insert() {
     let mut ts = Typesetter::new(18.0, 26.0);
     let text = format!("{BODY}\n\n{BODY}\n\n{BODY}");
     let p = page();
-    let box_pl = place_image(&p, &box_spec(1, 160.0, 140.0));
+    let box_pl = place_image(&p, &box_spec(1, 160.0, 140.0), true);
     let sil_spec = box_spec(6, 220.0, 220.0);
-    let sil_pl = place_image(&p, &sil_spec);
+    let sil_pl = place_image(&p, &sil_spec, true);
     let (w, h, rgba) = decode("e785d71c-6a99-4dad-8819-03be096f8ab7.png");
     let alpha: Vec<u8> = rgba.chunks_exact(4).map(|px| px[3]).collect();
     let sil = Silhouette::new(&alpha, w, h, sil_pl.visual, 128, 10.0, SilMode::A, false, BlockMode::Auto, 2.0, p.printable_left(), p.printable_right());
@@ -153,9 +153,9 @@ fn segments_two_holes_give_three() {
 #[test]
 fn anchor_corners() {
     let p = page();
-    let p1 = image_rect(&p, ImageMode::Box, 1, 100.0, 80.0, 0.0, 0.0);
+    let p1 = image_rect(&p, ImageMode::Box, 1, 100.0, 80.0, 0.0, 0.0, true);
     assert_eq!((p1.x, p1.y), (p.printable_left(), p.printable_top()));
-    let p9 = image_rect(&p, ImageMode::Box, 9, 100.0, 80.0, 0.0, 0.0);
+    let p9 = image_rect(&p, ImageMode::Box, 9, 100.0, 80.0, 0.0, 0.0, true);
     assert!((p9.right() - p.printable_right()).abs() < 0.5);
     assert!((p9.bottom() - p.printable_bottom()).abs() < 0.5);
 }
@@ -194,7 +194,7 @@ fn mirror_inner_outer_recto_verso() {
         runs: vec![],
     };
     // number_start = 1 → hoja 1 = nº 1 (impar = RECTO), hoja 2 = nº 2 (par = VERSO).
-    let pages = ts.flow_document(&p, &[], cfg(true), p.printable_top(), p.printable_bottom(), &[ch], false, 1);
+    let pages = ts.flow_document(&p, &[], cfg(true), p.printable_top(), p.printable_bottom(), &[ch], &[], &paged_rs::engine::SceneBreakConfig::default(), false, 1);
     assert!(pages.len() >= 2, "se necesitan ≥2 hojas para ver recto y verso");
 
     // El cuerpo no tiene sangría: la 1ª palabra arranca EXACTO en el margen izq.
@@ -221,7 +221,7 @@ fn continuity_across_mirrored_margins() {
         scaps: None,
         runs: vec![],
     };
-    let pages = ts.flow_document(&p, &[], cfg(true), p.printable_top(), p.printable_bottom(), &[ch], false, 1);
+    let pages = ts.flow_document(&p, &[], cfg(true), p.printable_top(), p.printable_bottom(), &[ch], &[], &paged_rs::engine::SceneBreakConfig::default(), false, 1);
     assert!(pages.len() >= 2, "se necesitan ≥2 hojas (recto→verso) para el test");
     // El ancho de caja cambia entre recto y verso, pero el flujo no pierde texto.
     assert_eq!(reconstruct(&pages), source(&text), "continuidad rota al espejar márgenes entre páginas");

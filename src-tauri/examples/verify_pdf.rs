@@ -55,7 +55,7 @@ fn main() {
         enabled: true, header_h: 38.0, footer_h: 34.0, number_start: 1,
         book_title: "Tipografía del Hueco".into(), author: "N. Maquetador".into(), fixed_text: String::new(),
         chapter_start_recto: false, hide_header_on_chapter_start: false, hide_footer_on_chapter_start: false,
-        header: band, footer: band,
+        header: band, footer: band, uppercase: false, fixed_recto: String::new(), fixed_verso: String::new(), side: Default::default(),
     };
 
     // Apertura: rótulo (romano + filete + nombre) + capital colgante.
@@ -89,7 +89,7 @@ fn main() {
         Chapter { title: "Silueta".into(), text: body.clone(), lang: "es".into(), runs: vec![] },
     ];
 
-    let opts = RenderOpts { justify: true, hyphenate: true, widows: true, debug: false };
+    let opts = RenderOpts { justify: true, hyphenate: true, widows: true, debug: false, paragraph_indent: 0.0, para_spacing_em: 0.4, smart_quotes: false, scene_break: Default::default() };
 
     // Imágenes: foto rectangular (opaca) y silueta (demonio, con alfa).
     let (fw, fh, foto) = decode("872c0175-4a51-40eb-a964-da276f37d9a3.png");
@@ -115,18 +115,18 @@ fn main() {
 
     // --- PDF FINAL (imágenes a resolución completa) ---
     let t = Instant::now();
-    let pdf_final = render_document_pdf(&mut ts, &page, &opts, &chapters, &folio, &opening, &mk((&foto, fw, fh), (&demo, sw, sh), foto_spec, sil_spec), &[]).unwrap();
+    let pdf_final = render_document_pdf(&mut ts, &page, &opts, &chapters, &folio, &opening, &[], &mk((&foto, fw, fh), (&demo, sw, sh), foto_spec, sil_spec), &[], &[]).unwrap();
     let ms_final = t.elapsed().as_secs_f64() * 1000.0;
     std::fs::write("/tmp/verify_final.pdf", &pdf_final).unwrap();
 
     // --- PDF PREVIEW (imágenes reducidas ~1000px) ---
     let t = Instant::now();
-    let pdf_prev = render_document_pdf(&mut ts, &page, &opts, &chapters, &folio, &opening, &mk((&foto_prev, pfw, pfh), (&demo_prev, psw, psh), foto_spec, sil_spec), &[]).unwrap();
+    let pdf_prev = render_document_pdf(&mut ts, &page, &opts, &chapters, &folio, &opening, &[], &mk((&foto_prev, pfw, pfh), (&demo_prev, psw, psh), foto_spec, sil_spec), &[], &[]).unwrap();
     let ms_prev = t.elapsed().as_secs_f64() * 1000.0;
     std::fs::write("/tmp/verify_preview.pdf", &pdf_prev).unwrap();
 
     // --- PNG (raster) de las mismas hojas, para comparar fidelidad ---
-    let png_pages = render_document(&mut ts, &page, &opts, &chapters, &folio, &opening, &mk((&foto, fw, fh), (&demo, sw, sh), foto_spec, sil_spec), &[]).unwrap();
+    let png_pages = render_document(&mut ts, &page, &opts, &chapters, &folio, &opening, &[], &mk((&foto, fw, fh), (&demo, sw, sh), foto_spec, sil_spec), &[], &[]).unwrap();
     for n in [1usize, 4, 8] {
         if let Some(p) = png_pages.get(n - 1) {
             std::fs::write(format!("/tmp/verify_png_p{n}.png"), &p.png).unwrap();

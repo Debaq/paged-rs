@@ -66,8 +66,39 @@ pub struct PageLayout {
     pub chapter_index: usize,
     pub is_chapter_start: bool,
     pub is_blank: bool,
+    /// Índice de la página especial (front/back matter) que ocupa esta hoja. `None` =
+    /// hoja normal de capítulo. El motor no la dibuja; solo la cuenta para paridad/folio.
+    pub special: Option<usize>,
     /// Espacio vertical sobrante al pie (ragged bottom) tras empujar viudas/huérfanas.
     pub bottom_gap: f32,
+}
+
+/// Empuja una página especial (front/back matter) a `pages`, con su blanca de
+/// `force_recto` si la hoja actual es verso. Avanza `physical`. Misma fuente de
+/// paridad que el cuerpo y los folios (`folio::number_is_recto`).
+fn push_special(pages: &mut Vec<PageLayout>, physical: &mut usize, idx: usize, force_recto: bool, number_start: i32) {
+    if force_recto && !crate::folio::number_is_recto((*physical - 1) as i32 + number_start) {
+        pages.push(PageLayout {
+            placements: Vec::new(),
+            has_image: false,
+            chapter_index: 0,
+            is_chapter_start: false,
+            is_blank: true,
+            special: None,
+            bottom_gap: 0.0,
+        });
+        *physical += 1;
+    }
+    pages.push(PageLayout {
+        placements: Vec::new(),
+        has_image: false,
+        chapter_index: 0,
+        is_chapter_start: false,
+        is_blank: false,
+        special: Some(idx),
+        bottom_gap: 0.0,
+    });
+    *physical += 1;
 }
 
 /// Cursor de flujo: párrafo, palabra y offset de byte DENTRO de la palabra (>0 cuando
@@ -101,6 +132,12 @@ pub struct FlowConfig {
     /// Mínimo de líneas juntas de un párrafo a cada lado de un corte de página
     /// (2 = evita viudas/huérfanas; 0/1 = desactivado).
     pub widow_orphan_min: usize,
+    /// Sangría de PRIMERA LÍNEA de párrafo (px). 0 = sin sangría.
+    pub indent: f32,
+    /// Espacio vertical EXTRA entre párrafos (px). Reemplaza el viejo `lh*0.45` fijo.
+    pub para_gap: f32,
+    /// Comillas tipográficas: convierte " ' rectas a “ ” ‘ ’ según contexto.
+    pub smart_quotes: bool,
     // Nota: el modo de flujo del hueco (interrumpido/columnas) ya NO vive aquí; es
     // POR INSERTO (InsertGeom.columns) y el motor lo agrega por página.
 }
@@ -129,6 +166,86 @@ pub struct ChapterFlow {
     /// Estilos en línea. VACÍO = usar `text` como un solo run regular (compat).
     /// Si hay runs, son la fuente del contenido (su concatenación == `text`).
     pub runs: Vec<StyledRun>,
+}
+
+/// Estilo del separador de escena (corte entre escenas dentro de un capítulo).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SceneStyle {
+    /// Sin detección: los `***`/`---` se dejan como texto literal (compat).
+    None,
+    /// Ornamento de texto centrado (`glyph`): "⁂", "* * *", "❦", o cadena custom.
+    Glyph,
+    /// Solo espacio en blanco extra (sin ornamento).
+    Space,
+}
+
+/// Config del separador de escena. Detecta párrafos que (sin espacios) son solo
+/// separadores `- * _ · • — – ~` repetidos (≥2) y los reemplaza por `glyph`/espacio.
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct SceneBreakConfig {
+    pub style: SceneStyle,
+    #[serde(default)]
+    pub glyph: String,
+    pub space_before: f32,
+    pub space_after: f32,
+}
+
+impl Default for SceneBreakConfig {
+    fn default() -> Self {
+        Self { style: SceneStyle::None, glyph: String::new(), space_before: 0.0, space_after: 0.0 }
+    }
+}
+
+fn is_separator_char(c: char) -> bool {
+    matches!(c, '-' | '*' | '_' | '·' | '•' | '—' | '–' | '~')
+}
+
+/// ¿El párrafo (sus tokens, sin espacios) es SOLO separadores y suma ≥2? → corte de escena.
+fn para_is_scene_break(words: &[Token]) -> bool {
+    if words.is_empty() {
+        return false;
+    }
+    let mut sep = 0usize;
+    for t in words {
+        for c in t.text.chars() {
+            if is_separator_char(c) {
+                sep += 1;
+            } else {
+                return false;
+            }
+        }
+    }
+    sep >= 2
+}
+
+/// Comillas tipográficas: `"`→“/” y `'`→‘/’/’ según contexto (apertura tras espacio o
+/// signo de apertura; cierre/apóstrofo en otro caso). Heurística sin diccionario.
+fn smartify(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    let mut prev = ' '; // el inicio cuenta como espacio → primera comilla = apertura
+    for (i, &c) in chars.iter().enumerate() {
+        match c {
+            '"' => {
+                let opening = prev.is_whitespace() || matches!(prev, '(' | '[' | '{' | '¿' | '¡' | '\u{2014}' | '\u{2013}');
+                out.push(if opening { '\u{201C}' } else { '\u{201D}' }); // “ ”
+            }
+            '\'' => {
+                let next = chars.get(i + 1).copied().unwrap_or(' ');
+                if prev.is_alphanumeric() && next.is_alphanumeric() {
+                    out.push('\u{2019}'); // apóstrofo: rock'n → rock’n
+                } else if prev.is_whitespace() || matches!(prev, '(' | '[' | '{') {
+                    out.push('\u{2018}'); // ‘ apertura
+                } else {
+                    out.push('\u{2019}'); // ’ cierre
+                }
+            }
+            _ => out.push(c),
+        }
+        prev = c;
+    }
+    out
 }
 
 /// Tokeniza un texto plano (sin estilo) → párrafos de tokens regulares. `\n\n`
@@ -592,6 +709,8 @@ impl Typesetter {
         body_top: f32,
         body_bottom: f32,
         chapters: &[ChapterFlow],
+        specials: &[crate::special::SpecialPage],
+        scene: &SceneBreakConfig,
         chapter_start_recto: bool,
         number_start: i32,
     ) -> Vec<PageLayout> {
@@ -604,6 +723,13 @@ impl Typesetter {
         let mut physical = 1usize;
 
         'outer: for (ci, chap) in chapters.iter().enumerate() {
+            // Páginas especiales ANCLADAS antes de este capítulo (front matter en ci==0,
+            // intercaladas en ci>0). Cada una avanza la hoja física y la paridad.
+            for (si, sp) in specials.iter().enumerate() {
+                if sp.before_chapter == ci {
+                    push_special(&mut pages, &mut physical, si, sp.force_recto, number_start);
+                }
+            }
             // Blank si el capítulo arranca en recto pero la hoja actual es verso.
             // Paridad desde la fuente única (sirve para cualquier `number_start`,
             // clave para render por-capítulo con offset arbitrario).
@@ -616,14 +742,20 @@ impl Typesetter {
                     chapter_index: ci,
                     is_chapter_start: false,
                     is_blank: true,
+                    special: None,
                     bottom_gap: 0.0,
                 });
                 physical += 1;
             }
 
             // Runs si los hay (estilos en línea); si no, texto plano (compat).
+            // Comillas tipográficas: pre-transforma el texto antes de tokenizar.
             let paras: Vec<Vec<Token>> = if chap.runs.is_empty() {
-                plain_to_paras(&chap.text)
+                let text = if cfg.smart_quotes { smartify(&chap.text) } else { chap.text.clone() };
+                plain_to_paras(&text)
+            } else if cfg.smart_quotes {
+                let runs: Vec<StyledRun> = chap.runs.iter().map(|r| StyledRun { text: smartify(&r.text), style: r.style }).collect();
+                runs_to_paras(&runs)
             } else {
                 runs_to_paras(&chap.runs)
             };
@@ -654,14 +786,23 @@ impl Typesetter {
                         rects.push(h);
                     }
                 }
-                let holes = HoleSource { rects, silhouettes: sils };
                 // Columnas: si CUALQUIER inserto de esta hoja lo pide (solo aplica con hueco-rect).
                 let split = inserts.iter().any(|i| i.page == physical && i.columns);
                 let scaps = if is_first_page { chap.scaps } else { None };
                 // Paridad de ESTA hoja (misma fuente que folios) → caja por lado.
                 let recto = crate::folio::page_is_recto(physical - 1, number_start);
+                // La capital se ancla al borde INTERIOR del cuerpo: en verso ese borde
+                // es body_left(false). `prepare_chapters` la dejó en recto (placeholder).
+                if is_first_page {
+                    if let Some(h) = rects.last_mut() {
+                        if chap.capital_hole.is_some() {
+                            h.x = page.body_left(recto);
+                        }
+                    }
+                }
+                let holes = HoleSource { rects, silhouettes: sils };
                 let (lines, end_cur, end_consec) =
-                    self.fill_page(page, &holes, &paras, cur, cfg, hyph, body_top_pg, body_bottom, consec, scaps, split, recto);
+                    self.fill_page(page, &holes, &paras, cur, cfg, hyph, body_top_pg, body_bottom, consec, scaps, split, recto, scene);
 
                 // Huecos de la hoja siguiente (para el lookahead de viudas/huérfanas).
                 let np = physical + 1;
@@ -677,7 +818,7 @@ impl Typesetter {
                 let next_split = inserts.iter().any(|i| i.page == np && i.columns);
                 // Paridad de la hoja SIGUIENTE para el lookahead de viudas/huérfanas.
                 let next_recto = crate::folio::page_is_recto(np - 1, number_start);
-                let keep = self.decide_keep(&lines, &paras, cfg, hyph, &next_holes, page, body_top, body_bottom, end_consec, end_cur, next_split, next_recto);
+                let keep = self.decide_keep(&lines, &paras, cfg, hyph, &next_holes, page, body_top, body_bottom, end_consec, end_cur, next_split, next_recto, scene);
 
                 let kept = &lines[..keep];
                 let mut placements = Vec::new();
@@ -694,6 +835,7 @@ impl Typesetter {
                     chapter_index: ci,
                     is_chapter_start: first_of_chapter,
                     is_blank: false,
+                    special: None,
                     bottom_gap,
                 });
                 first_of_chapter = false;
@@ -722,6 +864,13 @@ impl Typesetter {
                 break 'outer;
             }
         }
+        // Back matter: especiales ancladas después del último capítulo.
+        let nch = chapters.len();
+        for (si, sp) in specials.iter().enumerate() {
+            if sp.before_chapter >= nch && physical <= MAX_PAGES {
+                push_special(&mut pages, &mut physical, si, sp.force_recto, number_start);
+            }
+        }
         pages
     }
 
@@ -743,12 +892,13 @@ impl Typesetter {
         scaps: Option<crate::opening::ScapsScope>,
         split_columns: bool,
         recto: bool,
+        scene: &SceneBreakConfig,
     ) -> (Vec<LineInfo>, Cur, usize) {
         let left = page.body_left(recto);
         let right = page.body_right(recto);
         let lh = page.line_height;
         let min_seg = page.font_size;
-        let para_gap = lh * 0.45;
+        let para_gap = cfg.para_gap;
 
         let mut lines: Vec<LineInfo> = Vec::new();
         let mut cur = start;
@@ -760,6 +910,27 @@ impl Typesetter {
                 break;
             }
             let words = &paras[cur.para];
+            // Separador de escena: párrafo que es solo separadores → ornamento/espacio
+            // centrado (al inicio del párrafo). No se maqueta como texto literal.
+            if scene.style != SceneStyle::None && cur.word == 0 && cur.off == 0 && para_is_scene_break(words) {
+                let need = scene.space_before + lh + scene.space_after;
+                if !lines.is_empty() && y + need > body_bottom + 0.5 {
+                    break; // no entra: empuja el corte a la hoja siguiente
+                }
+                y += scene.space_before;
+                if scene.style == SceneStyle::Glyph && !scene.glyph.trim().is_empty() {
+                    let w = self.measure_text(&scene.glyph);
+                    let x = left + ((right - left) - w) / 2.0;
+                    let placements = self.layout_line_at(&scene.glyph, x, y);
+                    lines.push(LineInfo { placements, start: cur, para_index: cur.para, is_para_last: true, ends_hyphen: false, y });
+                }
+                y += lh + scene.space_after;
+                cur.para += 1;
+                cur.word = 0;
+                cur.off = 0;
+                consec = 0;
+                continue;
+            }
             if cur.word >= words.len() {
                 cur.para += 1;
                 cur.word = 0;
@@ -771,7 +942,7 @@ impl Typesetter {
                 break;
             }
             holes.band(y, y + lh, &mut bh);
-            let segs = line_segments(left, right, y, y + lh, &bh, min_seg);
+            let mut segs = line_segments(left, right, y, y + lh, &bh, min_seg);
             if segs.is_empty() {
                 y += lh;
                 continue;
@@ -801,6 +972,16 @@ impl Typesetter {
                 lines.append(&mut col_r);
                 y = yb;
                 continue;
+            }
+
+            // Sangría de primera línea: la 1ª línea de un párrafo (word==0, off==0) arranca
+            // + adentro, si queda ancho útil. Solo en modo interrumpido.
+            if cfg.indent > 0.0 && cur.word == 0 && cur.off == 0 {
+                if let Some(s0) = segs.first_mut() {
+                    if s0.end - s0.start - cfg.indent >= min_seg {
+                        s0.start += cfg.indent;
+                    }
+                }
             }
 
             // MODO INTERRUMPIDO (default): la banda (1 o 2 segmentos) es un renglón.
@@ -1046,6 +1227,7 @@ impl Typesetter {
         end_cur: Cur,
         next_split: bool,
         next_recto: bool,
+        scene: &SceneBreakConfig,
     ) -> usize {
         let mut keep = lines.len();
         if keep <= 1 {
@@ -1070,7 +1252,7 @@ impl Typesetter {
             } else {
                 // Lookahead: ¿cuántas líneas de bpara abren la hoja siguiente?
                 let (next_lines, _, _) = self.fill_page(
-                    page, next_holes, paras, end_cur, cfg, hyph, body_top, body_bottom, end_consec, None, next_split, next_recto,
+                    page, next_holes, paras, end_cur, cfg, hyph, body_top, body_bottom, end_consec, None, next_split, next_recto, scene,
                 );
                 let mut b = 0usize;
                 for l in &next_lines {

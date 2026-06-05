@@ -20,16 +20,16 @@ fn main() {
         enabled: true, header_h: 38.0, footer_h: 34.0, number_start: 1,
         book_title: "Tipografía del Hueco".into(), author: "N. Maquetador".into(), fixed_text: String::new(),
         chapter_start_recto: false, hide_header_on_chapter_start: false, hide_footer_on_chapter_start: false,
-        header: band, footer: band,
+        header: band, footer: band, uppercase: false, fixed_recto: String::new(), fixed_verso: String::new(), side: Default::default(),
     };
     let opening = OpeningConfig { enabled: false, sink: 0.0, label_gap: 0.0, show_folio: true, elements: vec![], capital: CapitalConfig { enabled: false, lines: 3, align: CapAlign::Drop, gutter: 8.0, font_size: 60.0, small_caps: ScapsScope::None } };
-    let opts = RenderOpts { justify: true, hyphenate: true, widows: true, debug: false };
+    let opts = RenderOpts { justify: true, hyphenate: true, widows: true, debug: false, paragraph_indent: 0.0, para_spacing_em: 0.4, smart_quotes: false, scene_break: Default::default() };
 
     let text = std::iter::repeat(LOREM).take(330).collect::<Vec<_>>().join("\n\n");
     let chapters: Vec<Chapter> = (0..8).map(|i| Chapter { title: format!("Capítulo {} · Lorem", i + 1), text: text.clone(), lang: "es".into(), runs: vec![] }).collect();
 
     let t = Instant::now();
-    let pdf = render_document_pdf(&mut ts, &page, &opts, &chapters, &folio, &opening, &[], &[]).unwrap();
+    let pdf = render_document_pdf(&mut ts, &page, &opts, &chapters, &folio, &opening, &[], &[], &[], &[]).unwrap();
     let ms = t.elapsed().as_secs_f64() * 1000.0;
 
     std::fs::write("/tmp/real.pdf", &pdf).unwrap();

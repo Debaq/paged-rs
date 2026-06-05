@@ -13,6 +13,8 @@ use serde::Deserialize;
 pub enum ElemKind {
     Roman,
     Arabic,
+    /// Número en palabras (español): "uno", "dos"… (capitalizado).
+    Words,
     /// Etiqueta fija + número, p.ej. "Capítulo 3".
     Labeled,
     /// Nombre/título textual del capítulo.
@@ -133,11 +135,42 @@ pub fn roman(n: usize) -> String {
     s
 }
 
+/// Número en palabras (español), 0..999, capitalizado: "Uno", "Treinta y uno", "Cien".
+pub fn spanish_words(n: usize) -> String {
+    const U: [&str; 30] = [
+        "cero", "uno", "dos", "tres", "cuatro", "cinco", "seis", "siete", "ocho", "nueve",
+        "diez", "once", "doce", "trece", "catorce", "quince", "dieciséis", "diecisiete",
+        "dieciocho", "diecinueve", "veinte", "veintiuno", "veintidós", "veintitrés",
+        "veinticuatro", "veinticinco", "veintiséis", "veintisiete", "veintiocho", "veintinueve",
+    ];
+    const T: [&str; 10] = ["", "", "", "treinta", "cuarenta", "cincuenta", "sesenta", "setenta", "ochenta", "noventa"];
+    const C: [&str; 10] = ["", "ciento", "doscientos", "trescientos", "cuatrocientos", "quinientos", "seiscientos", "setecientos", "ochocientos", "novecientos"];
+    let w = if n < 30 {
+        U[n].to_string()
+    } else if n < 100 {
+        let (t, u) = (n / 10, n % 10);
+        if u == 0 { T[t].to_string() } else { format!("{} y {}", T[t], U[u]) }
+    } else if n == 100 {
+        "cien".to_string()
+    } else if n < 1000 {
+        let (c, rest) = (n / 100, n % 100);
+        if rest == 0 { C[c].to_string() } else { format!("{} {}", C[c], spanish_words(rest)) }
+    } else {
+        return n.to_string();
+    };
+    let mut ch = w.chars();
+    match ch.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + ch.as_str(),
+        None => w,
+    }
+}
+
 /// Texto a mostrar de un elemento, dado el nº de capítulo (1-based) y el título.
 pub fn element_text(e: &LabelElement, chapter_number: usize, title: &str) -> String {
     match e.kind {
         ElemKind::Roman => roman(chapter_number),
         ElemKind::Arabic => chapter_number.to_string(),
+        ElemKind::Words => spanish_words(chapter_number),
         ElemKind::Labeled => format!("{} {}", e.text.trim(), chapter_number).trim().to_string(),
         ElemKind::Name => title.to_string(),
         ElemKind::Rule => e.text.clone(),

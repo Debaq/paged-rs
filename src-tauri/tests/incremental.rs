@@ -16,7 +16,7 @@ fn page(margins: Margins) -> PageConfig {
     PageConfig { width: 620.0, height: 820.0, margin: 56.0, font_size: 18.0, line_height: 26.0, margins }
 }
 fn opts() -> RenderOpts {
-    RenderOpts { justify: true, hyphenate: true, widows: true, debug: false }
+    RenderOpts { justify: true, hyphenate: true, widows: true, debug: false, paragraph_indent: 0.0, para_spacing_em: 0.4, smart_quotes: false, scene_break: Default::default() }
 }
 fn folio(recto: bool) -> FolioConfig {
     let band = BandConfig { left: FieldKind::None, center: FieldKind::None, right: FieldKind::None, mirror: false };
@@ -24,7 +24,7 @@ fn folio(recto: bool) -> FolioConfig {
         enabled: false, header_h: 0.0, footer_h: 0.0, number_start: 1,
         book_title: String::new(), author: String::new(), fixed_text: String::new(),
         chapter_start_recto: recto, hide_header_on_chapter_start: false, hide_footer_on_chapter_start: false,
-        header: band, footer: band,
+        header: band, footer: band, uppercase: false, fixed_recto: String::new(), fixed_verso: String::new(), side: Default::default(),
     }
 }
 fn opening_off() -> OpeningConfig {
@@ -51,7 +51,7 @@ fn paginate_offsets_match_render() {
     let mut ts = paged_rs::engine::Typesetter::new(p.font_size, p.line_height);
 
     let spans = paginate(&mut ts, &p, &opts(), &chs, &folio(false), &opening_off(), &[]);
-    let full = render_document(&mut ts, &p, &opts(), &chs, &folio(false), &opening_off(), &[], &[]).unwrap();
+    let full = render_document(&mut ts, &p, &opts(), &chs, &folio(false), &opening_off(), &[], &[], &[], &[]).unwrap();
 
     // Total de páginas coincide.
     let span_total: usize = spans.iter().map(|s| s.page_count).sum();
@@ -75,7 +75,7 @@ fn render_chapter_equals_full_slice() {
     let chs = chapters(3);
     let mut ts = paged_rs::engine::Typesetter::new(p.font_size, p.line_height);
 
-    let full = render_document(&mut ts, &p, &opts(), &chs, &folio(false), &opening_off(), &[], &[]).unwrap();
+    let full = render_document(&mut ts, &p, &opts(), &chs, &folio(false), &opening_off(), &[], &[], &[], &[]).unwrap();
     let spans = paginate(&mut ts, &p, &opts(), &chs, &folio(false), &opening_off(), &[]);
 
     for (k, s) in spans.iter().enumerate() {

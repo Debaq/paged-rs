@@ -8,4 +8,6 @@ pub mod layout;
 pub mod opening;
 pub mod pdf;
 pub mod render;
+pub mod running;
 pub mod silhouette;
+pub mod special;

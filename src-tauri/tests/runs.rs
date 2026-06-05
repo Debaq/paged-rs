@@ -11,7 +11,7 @@ fn page() -> PageConfig {
     PageConfig { width: 620.0, height: 820.0, margin: 56.0, font_size: 18.0, line_height: 26.0, margins: Default::default() }
 }
 fn cfg() -> FlowConfig {
-    FlowConfig { justify: true, hyphenate: true, left_min: 2, right_min: 3, max_consec_hyphen: 2, widow_orphan_min: 2 }
+    FlowConfig { justify: true, hyphenate: true, left_min: 2, right_min: 3, max_consec_hyphen: 2, widow_orphan_min: 2, indent: 0.0, para_gap: 11.7, smart_quotes: false }
 }
 fn run(text: &str, bold: bool, italic: bool, underline: bool, strike: bool) -> StyledRun {
     StyledRun { text: text.to_string(), style: RunStyle { bold, italic, underline, strike } }
@@ -26,7 +26,7 @@ fn flow_runs(ts: &mut Typesetter, runs: Vec<StyledRun>) -> Vec<PageLayout> {
         scaps: None,
         runs,
     };
-    ts.flow_document(&p, &[], cfg(), p.printable_top(), p.printable_bottom(), &[ch], false, 1)
+    ts.flow_document(&p, &[], cfg(), p.printable_top(), p.printable_bottom(), &[ch], &[], &paged_rs::engine::SceneBreakConfig::default(), false, 1)
 }
 
 /// Reconstruye la CADENA visible desde los placements: junta con espacio solo donde
@@ -106,7 +106,7 @@ fn underline_and_strike_draw_lines() {
     let pages = {
         let p = PageConfig { width: 400.0, height: 120.0, margin: 20.0, font_size: 20.0, line_height: 28.0, margins: Default::default() };
         let ch = ChapterFlow { text: String::new(), lang: DocLang::Es, first_page_body_top: p.printable_top(), capital_hole: None, scaps: None, runs };
-        ts.flow_document(&p, &[], cfg(), p.printable_top(), p.printable_bottom(), &[ch], false, 1)
+        ts.flow_document(&p, &[], cfg(), p.printable_top(), p.printable_bottom(), &[ch], &[], &paged_rs::engine::SceneBreakConfig::default(), false, 1)
     };
     let mut canvas = Canvas::new(400, 120, 255, 255, 255);
     ts.paint(&mut canvas, &pages[0].placements);
@@ -149,7 +149,7 @@ fn plain_text_still_works() {
         scaps: None,
         runs: vec![],
     };
-    let pages = ts.flow_document(&p, &[], cfg(), p.printable_top(), p.printable_bottom(), &[ch], false, 1);
+    let pages = ts.flow_document(&p, &[], cfg(), p.printable_top(), p.printable_bottom(), &[ch], &[], &paged_rs::engine::SceneBreakConfig::default(), false, 1);
     assert!(!pages.is_empty());
     assert!(pages[0].placements.iter().all(|pl| pl.style == RunStyle::default()));
     let _ = Pixmap::new(1, 1); // (tiny_skia importado)

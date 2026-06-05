@@ -10,13 +10,15 @@
 
 use tiny_skia::{IntSize, Pixmap};
 
-use crate::engine::{Canvas, ChapterFlow, FlowConfig, HoleSource, InsertGeom, PageLayout, Placement, Typesetter};
+use crate::engine::{Canvas, ChapterFlow, FlowConfig, HoleSource, InsertGeom, PageLayout, Placement, SceneBreakConfig, Typesetter};
 use crate::layout::place_image;
 use crate::folio::{self, Chapter, FolioConfig, FolioLine, HAlign, PageMeta};
 use crate::hyphen::DocLang;
 use crate::layout::{line_segments, FrameSpec, FrameStyle, ImagePlacement, ImageSpec, PageConfig, Rectf};
-use crate::opening::{self, Align, CapAlign, ElemKind, ElemStyle, OpeningConfig, ScapsScope};
+use crate::opening::{self, Align, CapAlign, ElemKind, ElemStyle, LabelElement, OpeningConfig, ScapsScope};
+use crate::running::RunningInsert;
 use crate::silhouette::{BlockMode, SilMode, Silhouette};
+use crate::special::{self, SpecialPage};
 
 /// Píxeles de una imagen a DIBUJAR (independiente de si tiene silueta o no).
 ///
@@ -75,6 +77,14 @@ pub struct RenderOpts {
     pub hyphenate: bool,
     pub widows: bool,
     pub debug: bool,
+    /// Sangría de primera línea de párrafo (px). 0 = sin sangría.
+    pub paragraph_indent: f32,
+    /// Espacio entre párrafos, en EM del cuerpo (× font_size). Default editorial ~0.4.
+    pub para_spacing_em: f32,
+    /// Comillas tipográficas (“ ” ‘ ’).
+    pub smart_quotes: bool,
+    /// Separador de escena (detección de ***/--- → ornamento/espacio). Default: None.
+    pub scene_break: SceneBreakConfig,
 }
 
 /// Un inserto a colocar: página destino, geometría/estilo, caption, sus PÍXELES
@@ -98,6 +108,21 @@ pub struct InsertInput<'a> {
 pub struct PageOverride {
     pub page: usize,
     pub no_folio: bool,
+}
+
+/// Una página especial lista para render: su config (`SpecialPage`) + los píxeles de su
+/// imagen full-page (opcional). Empareja en el render lo que el frontend manda por
+/// separado (config deserializable + buffer decodificado), igual que `InsertInput`.
+pub struct SpecialInput<'a> {
+    pub page: SpecialPage,
+    pub image: Option<ImageData<'a>>,
+}
+
+/// Un motivo repetido listo para render: su config (`RunningInsert`) + los píxeles de su
+/// imagen. Emparéja en el render lo que el frontend manda por separado (config + buffer).
+pub struct RunningInput<'a> {
+    pub cfg: RunningInsert,
+    pub image: Option<ImageData<'a>>,
 }
 
 /// Inserto resuelto: geometría + silueta + caption ya compuesto.
@@ -348,32 +373,78 @@ fn draw_debug_overlay(
     }
 }
 
-/// Dibuja el rótulo de apertura (pila de elementos componibles) desde `rotulo_top`.
-fn draw_rotulo(canvas: &mut Canvas, ts: &mut Typesetter, page: &PageConfig, rotulo_top: f32, op: &OpeningPage) {
-    let pr = page.printable_rect();
-    let mut y = rotulo_top;
-    for elem in &op.cfg.elements {
+/// Dibuja una pila de elementos componibles (rótulo de apertura o página especial)
+/// desde `top`, alineando dentro de `area` (cuerpo o imprimible). `number`/`title`
+/// solo los usan los elementos que los referencian (Roman/Arabic/Labeled/Name).
+fn draw_elements(canvas: &mut Canvas, ts: &mut Typesetter, elements: &[LabelElement], top: f32, area: &Rectf, number: usize, title: &str) {
+    let mut y = top;
+    for elem in elements {
         y += elem.space_before;
         let line_h = opening::elem_line_height(elem.font_size);
-        let text = opening::element_text(elem, op.number, op.title);
+        let text = opening::element_text(elem, number, title);
         if elem.kind == ElemKind::Rule && text.trim().is_empty() {
             // Filete: línea fina centrada (30% del ancho).
-            let rw = pr.w * 0.30;
-            canvas.fill_rect(pr.x + (pr.w - rw) / 2.0, y + line_h * 0.5, rw, 1.6, LABEL_INK.0, LABEL_INK.1, LABEL_INK.2);
+            let rw = area.w * 0.30;
+            canvas.fill_rect(area.x + (area.w - rw) / 2.0, y + line_h * 0.5, rw, 1.6, LABEL_INK.0, LABEL_INK.1, LABEL_INK.2);
         } else if !text.trim().is_empty() {
             let italic = elem.style == ElemStyle::Italic;
             let upper = elem.style == ElemStyle::SmallCaps;
             let draw_text = if upper { text.to_uppercase() } else { text };
             let wdt = ts.measure_styled(&draw_text, elem.font_size, italic);
             let x = match elem.align {
-                Align::Left => pr.x,
-                Align::Center => pr.x + (pr.w - wdt) / 2.0,
-                Align::Right => pr.x + pr.w - wdt,
+                Align::Left => area.x,
+                Align::Center => area.x + (area.w - wdt) / 2.0,
+                Align::Right => area.x + area.w - wdt,
             };
             ts.draw_styled(canvas, &draw_text, x, y, elem.font_size, italic, LABEL_INK);
         }
         y += line_h + elem.space_after;
     }
+}
+
+/// Dibuja el rótulo de apertura desde `rotulo_top` (alinea al imprimible).
+fn draw_rotulo(canvas: &mut Canvas, ts: &mut Typesetter, page: &PageConfig, rotulo_top: f32, op: &OpeningPage) {
+    draw_elements(canvas, ts, &op.cfg.elements, rotulo_top, &page.printable_rect(), op.number, op.title);
+}
+
+/// Rasteriza una PÁGINA ESPECIAL (front/back matter): pila de elementos anclada
+/// (arriba/centro/abajo del cuerpo) + folio opcional (romano/árabe/ninguno).
+fn render_special_png(ts: &mut Typesetter, page: &PageConfig, sp: &SpecialPage, img: Option<ImageData>, number: i32, recto: bool, draw_folio: bool) -> Result<Vec<u8>, String> {
+    let w = page.width.round() as u32;
+    let h = page.height.round() as u32;
+    if w == 0 || h == 0 {
+        return Err("tamaño de página inválido".into());
+    }
+    let mut canvas = Canvas::new(w, h, 255, 255, 255);
+    if sp.is_blank() {
+        return finish_png(canvas, w, h);
+    }
+    let body = page.body_rect(recto);
+    // Imagen full-page DEBAJO de los elementos (a sangre o dentro del cuerpo).
+    if let Some(im) = img {
+        let target = if sp.image_bleed { Rectf { x: 0.0, y: 0.0, w: page.width, h: page.height } } else { body };
+        canvas.blit_image_fit(&target, im.rgba, im.w, im.h, sp.image_fit);
+    }
+    let stack = special::stack_height(&sp.elements);
+    let top = special::block_top(sp.block, &body, stack);
+    draw_elements(&mut canvas, ts, &sp.elements, top, &body, 0, "");
+    if draw_folio {
+        if let Some(txt) = special::folio_text(sp.folio, number) {
+            let fw = ts.measure_text(&txt);
+            let fx = body.x + (body.w - fw) / 2.0;
+            let fy = page.printable_bottom() - page.line_height;
+            let pls = ts.layout_line_at(&txt, fx, fy);
+            ts.paint_color(&mut canvas, &pls, FOLIO_INK);
+        }
+    }
+    finish_png(canvas, w, h)
+}
+
+/// Encodea un `Canvas` opaco a PNG (comparte el cierre raster de `render_one`).
+fn finish_png(canvas: Canvas, w: u32, h: u32) -> Result<Vec<u8>, String> {
+    let size = IntSize::from_wh(w, h).ok_or("dimensiones inválidas para Pixmap")?;
+    let pixmap = Pixmap::from_vec(canvas.px, size).ok_or("no se pudo crear Pixmap")?;
+    pixmap.encode_png().map_err(|e| format!("encode PNG: {e}"))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -397,7 +468,7 @@ fn render_one(
     }
 
     let mut canvas = Canvas::new(w, h, 255, 255, 255);
-    let pr = page.printable_rect();
+    let pr = page.body_rect(recto);
     canvas.stroke_rect(pr.x, pr.y, pr.w, pr.h, 210, 210, 210);
 
     // Cada inserto de la hoja: si tiene píxeles, los dibuja (con su object-fit),
@@ -445,9 +516,7 @@ fn render_one(
         }
     }
 
-    let size = IntSize::from_wh(w, h).ok_or("dimensiones inválidas para Pixmap")?;
-    let pixmap = Pixmap::from_vec(canvas.px, size).ok_or("no se pudo crear Pixmap")?;
-    pixmap.encode_png().map_err(|e| format!("encode PNG: {e}"))
+    finish_png(canvas, w, h)
 }
 
 /// Preparación por capítulo (letra capital extraída + su hueco).
@@ -470,8 +539,9 @@ pub struct ChapterSpan {
     pub page_count: usize,
 }
 
-/// `FlowConfig` desde las opciones de render (compartido).
-fn flow_cfg(opts: &RenderOpts) -> FlowConfig {
+/// `FlowConfig` desde las opciones de render (compartido). El `para_gap` se resuelve en
+/// px = `para_spacing_em × font_size` (la tipografía es por documento, la geometría px).
+fn flow_cfg(opts: &RenderOpts, page: &PageConfig) -> FlowConfig {
     FlowConfig {
         justify: opts.justify,
         hyphenate: opts.hyphenate,
@@ -479,6 +549,9 @@ fn flow_cfg(opts: &RenderOpts) -> FlowConfig {
         right_min: 3,
         max_consec_hyphen: 2,
         widow_orphan_min: if opts.widows { 2 } else { 0 },
+        indent: opts.paragraph_indent,
+        para_gap: opts.para_spacing_em * page.font_size,
+        smart_quotes: opts.smart_quotes,
     }
 }
 
@@ -493,7 +566,11 @@ fn prepare_chapters(
 ) -> (Vec<ChapterPrep>, Vec<ChapterFlow>, f32, f32) {
     let body_top = folio.body_top(page);
     let body_bottom = folio.body_bottom(page);
-    let body_left = page.printable_left();
+    // PLACEHOLDER de paridad: aquí no se conoce en qué hoja (recto/verso) abrirá cada
+    // capítulo, así que `capital_hole.x` se fija al borde recto. Los consumidores que SÍ
+    // conocen la paridad de la hoja de apertura reposicionan x = body_left(recto):
+    // el motor (engine::flow_document), rasterize_pages y pdfize_pages.
+    let body_left = page.body_left(true);
     let rot_h = opening::rotulo_height(opening);
 
     let mut preps: Vec<ChapterPrep> = Vec::with_capacity(chapters.len());
@@ -528,19 +605,24 @@ fn prepare_chapters(
 }
 
 /// Resuelve insertos: rect visual + silueta (caption se compone tras el flujo).
-fn resolve_inserts<'a>(page: &PageConfig, inserts: &'a [InsertInput<'a>]) -> Vec<Resolved<'a>> {
+/// `number_start` = folio de la 1ª hoja del slice; la paridad de cada inserto sale de
+/// su página física (`number_is_recto(number_start + page - 1)`), igual que el motor.
+/// Así imagen, exclusión y silueta se espejan en verso (no quedan ancladas a recto).
+fn resolve_inserts<'a>(page: &PageConfig, inserts: &'a [InsertInput<'a>], number_start: i32) -> Vec<Resolved<'a>> {
     inserts
         .iter()
         .map(|ins| {
-            let placement = place_image(page, &ins.spec);
+            let p = ins.page.max(1);
+            let recto = crate::folio::number_is_recto(number_start + p as i32 - 1);
+            let placement = place_image(page, &ins.spec, recto);
             let silhouette = match (ins.image.as_ref(), ins.sil.as_ref()) {
                 (Some(img), Some(s)) => {
                     let alpha: Vec<u8> = img.rgba.chunks_exact(4).map(|p| p[3]).collect();
-                    Some(Silhouette::new(&alpha, img.w, img.h, placement.visual, s.threshold, s.swap, s.mode, s.infiltrate, s.block, s.epsilon, page.printable_left(), page.printable_right()))
+                    Some(Silhouette::new(&alpha, img.w, img.h, placement.visual, s.threshold, s.swap, s.mode, s.infiltrate, s.block, s.epsilon, page.body_left(recto), page.body_right(recto)))
                 }
                 _ => None,
             };
-            Resolved { page: ins.page.max(1), placement, columns: ins.columns, image: ins.image, object_fit: ins.spec.object_fit, silhouette, caption_pls: Vec::new() }
+            Resolved { page: p, placement, columns: ins.columns, image: ins.image, object_fit: ins.spec.object_fit, silhouette, caption_pls: Vec::new() }
         })
         .collect()
 }
@@ -568,6 +650,53 @@ fn layout_captions(ts: &mut Typesetter, page: &PageConfig, inserts: &[InsertInpu
 /// (folio de la 1ª hoja del slice): `meta.number = number_start + idx_local`. El
 /// `physical` (1-based local) filtra insertos y overrides; el llamador rebasa los
 /// insertos a páginas locales cuando renderiza un capítulo aislado.
+/// Numeración DUAL: front matter en romanos (reinicia), cuerpo + back matter en árabes
+/// desde `number_start`. Devuelve, por hoja, el valor del contador que le toca (romano o
+/// árabe); el FORMATO lo decide quien dibuja (los folios de capítulo siempre árabe, las
+/// especiales según su `FolioMode`). La paridad recto/verso NO sale de aquí (es física):
+/// esto es solo el número MOSTRADO. El cuerpo arranca en la 1ª hoja real de capítulo.
+fn display_numbers(pages: &[PageLayout], number_start: i32) -> Vec<i32> {
+    let mut roman = 1;
+    let mut arabic = number_start;
+    let mut body = false;
+    let mut out = Vec::with_capacity(pages.len());
+    for pl in pages {
+        if pl.special.is_none() && !pl.is_blank {
+            body = true;
+        }
+        if body {
+            out.push(arabic);
+            arabic += 1;
+        } else {
+            out.push(roman);
+            roman += 1;
+        }
+    }
+    out
+}
+
+/// Sintetiza los motivos repetidos que caen en ESTA hoja como insertos `Resolved`
+/// (decoración: sin silueta, sin caption, no participan del flujo). Se dibujan en la
+/// misma capa de imágenes que los insertos normales. Vacío en hojas en blanco.
+fn running_for_page<'a>(running: &'a [RunningInput<'a>], page: &PageConfig, pl: &PageLayout, physical: usize, recto: bool) -> Vec<Resolved<'a>> {
+    if pl.is_blank {
+        return Vec::new();
+    }
+    running
+        .iter()
+        .filter(|ru| ru.cfg.scope.includes(pl.chapter_index) && !(ru.cfg.skip_chapter_start && pl.is_chapter_start))
+        .map(|ru| Resolved {
+            page: physical,
+            placement: place_image(page, &ru.cfg.spec, recto),
+            columns: false,
+            image: ru.image,
+            object_fit: ru.cfg.spec.object_fit,
+            silhouette: None,
+            caption_pls: Vec::new(),
+        })
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn rasterize_pages(
     ts: &mut Typesetter,
@@ -576,6 +705,8 @@ fn rasterize_pages(
     chapters: &[Chapter],
     folio: &FolioConfig,
     opening: &OpeningConfig,
+    specials: &[SpecialInput],
+    running: &[RunningInput],
     preps: &[ChapterPrep],
     chapflows: &[ChapterFlow],
     resolved: &[Resolved],
@@ -586,13 +717,25 @@ fn rasterize_pages(
 ) -> Result<Vec<PageImage>, String> {
     let no_folio: std::collections::HashSet<usize> =
         page_overrides.iter().filter(|o| o.no_folio).map(|o| o.page).collect();
+    let nums = display_numbers(pages, number_start);
 
     let mut out = Vec::with_capacity(pages.len());
     for (idx, pl) in pages.iter().enumerate() {
         let physical = idx + 1;
+        // Paridad de ESTA hoja física (no del número mostrado): fuente única.
+        let recto = folio::number_is_recto(idx as i32 + number_start);
+        // Página especial (front/back matter): se dibuja aparte (sin flujo de cuerpo).
+        if let Some(si) = pl.special {
+            let si_in = &specials[si];
+            let draw_folio = !no_folio.contains(&physical);
+            let png = render_special_png(ts, page, &si_in.page, si_in.image, nums[idx], recto, draw_folio)?;
+            out.push(PageImage { png, placed: 0, chapter_index: pl.chapter_index, is_chapter_start: false, is_blank: false, has_image: si_in.image.is_some() });
+            continue;
+        }
         let title = chapters.get(pl.chapter_index).map(|c| c.title.as_str()).unwrap_or("");
         let meta = PageMeta {
-            number: idx as i32 + number_start,
+            number: nums[idx],
+            recto,
             chapter_title: title.to_string(),
             is_chapter_start: pl.is_chapter_start,
             is_blank: pl.is_blank,
@@ -611,7 +754,8 @@ fn rasterize_pages(
                 title,
                 number: pl.chapter_index + 1,
                 capital_letter: prep.capital_letter.as_deref(),
-                capital_hole: prep.capital_hole,
+                // x según paridad de la hoja de apertura (placeholder recto de prepare_chapters).
+                capital_hole: prep.capital_hole.map(|mut h| { h.x = page.body_left(recto); h }),
             })
         } else {
             None
@@ -621,14 +765,14 @@ fn rasterize_pages(
         } else {
             body_top
         };
-        let page_inserts: Vec<&Resolved> = if pl.is_blank {
-            Vec::new()
-        } else {
-            resolved.iter().filter(|r| r.page == physical).collect()
-        };
+        // Motivos repetidos primero (capa de fondo), luego los insertos de la hoja.
+        let running_res = running_for_page(running, page, pl, physical, recto);
+        let mut page_inserts: Vec<&Resolved> = running_res.iter().collect();
+        if !pl.is_blank {
+            page_inserts.extend(resolved.iter().filter(|r| r.page == physical));
+        }
         let has_image = !page_inserts.is_empty();
 
-        let recto = folio::number_is_recto(meta.number);
         let png = render_one(ts, page, folio, &page_inserts, opts, &pl.placements, &folio_pls, pl.bottom_gap, op.as_ref(), body_top_pg, recto)?;
         out.push(PageImage {
             png,
@@ -650,18 +794,21 @@ pub fn render_document(
     chapters: &[Chapter],
     folio: &FolioConfig,
     opening: &OpeningConfig,
+    specials: &[SpecialInput],
     inserts: &[InsertInput],
     page_overrides: &[PageOverride],
+    running: &[RunningInput],
 ) -> Result<Vec<PageImage>, String> {
-    let cfg = flow_cfg(opts);
+    let cfg = flow_cfg(opts, page);
+    let sp_pages: Vec<SpecialPage> = specials.iter().map(|s| s.page.clone()).collect();
     let (preps, chapflows, body_top, body_bottom) = prepare_chapters(ts, page, chapters, folio, opening);
-    let mut resolved = resolve_inserts(page, inserts);
+    let mut resolved = resolve_inserts(page, inserts, folio.number_start);
     let pages = {
         let geom = geom_of(&resolved);
-        ts.flow_document(page, &geom, cfg, body_top, body_bottom, &chapflows, folio.chapter_start_recto, folio.number_start)
+        ts.flow_document(page, &geom, cfg, body_top, body_bottom, &chapflows, &sp_pages, &opts.scene_break, folio.chapter_start_recto, folio.number_start)
     };
     layout_captions(ts, page, inserts, &mut resolved);
-    rasterize_pages(ts, page, opts, chapters, folio, opening, &preps, &chapflows, &resolved, &pages, folio.number_start, page_overrides, body_top)
+    rasterize_pages(ts, page, opts, chapters, folio, opening, specials, running, &preps, &chapflows, &resolved, &pages, folio.number_start, page_overrides, body_top)
 }
 
 // ====================== Salida PDF (krilla) ======================
@@ -784,33 +931,77 @@ fn insert_to_ops(ins: &Resolved, ops: &mut PageOps) {
     draw_frame(&mut ops.over_rects, &ins.placement.frame_rect, &ins.placement.frame);
 }
 
-/// Rótulo de apertura → TextRuns + filete (RectFill). Réplica de `draw_rotulo`.
-fn rotulo_to_ops(ts: &mut Typesetter, page: &PageConfig, rotulo_top: f32, op: &OpeningPage, ops: &mut PageOps) {
-    let pr = page.printable_rect();
+/// Pila de elementos componibles → TextRuns + filetes (RectFill). Réplica vectorial
+/// de `draw_elements`. Alinea dentro de `area`.
+fn elements_to_ops(ts: &mut Typesetter, elements: &[LabelElement], top: f32, area: &Rectf, number: usize, title: &str, ops: &mut PageOps) {
     let ink3 = [LABEL_INK.0, LABEL_INK.1, LABEL_INK.2];
-    let mut y = rotulo_top;
-    for elem in &op.cfg.elements {
+    let mut y = top;
+    for elem in elements {
         y += elem.space_before;
         let line_h = opening::elem_line_height(elem.font_size);
-        let text = opening::element_text(elem, op.number, op.title);
+        let text = opening::element_text(elem, number, title);
         if elem.kind == ElemKind::Rule && text.trim().is_empty() {
             // Filete: línea fina centrada (30% del ancho) — vectorial en PDF.
-            let rw = pr.w * 0.30;
-            ops.over_rects.push(RectFill { x: pr.x + (pr.w - rw) / 2.0, y: y + line_h * 0.5, w: rw, h: 1.6, color: [ink3[0], ink3[1], ink3[2], 255] });
+            let rw = area.w * 0.30;
+            ops.over_rects.push(RectFill { x: area.x + (area.w - rw) / 2.0, y: y + line_h * 0.5, w: rw, h: 1.6, color: [ink3[0], ink3[1], ink3[2], 255] });
         } else if !text.trim().is_empty() {
             let italic = elem.style == ElemStyle::Italic;
             let upper = elem.style == ElemStyle::SmallCaps;
             let draw_text = if upper { text.to_uppercase() } else { text };
             let wdt = ts.measure_styled(&draw_text, elem.font_size, italic);
             let x = match elem.align {
-                Align::Left => pr.x,
-                Align::Center => pr.x + (pr.w - wdt) / 2.0,
-                Align::Right => pr.x + pr.w - wdt,
+                Align::Left => area.x,
+                Align::Center => area.x + (area.w - wdt) / 2.0,
+                Align::Right => area.x + area.w - wdt,
             };
             ops.texts.push(TextRun { text: draw_text, x, baseline: y + ASCENT_RATIO * elem.font_size, size: elem.font_size, bold: false, italic, color: ink3 });
         }
         y += line_h + elem.space_after;
     }
+}
+
+/// Rótulo de apertura → TextRuns + filete. Réplica de `draw_rotulo`.
+fn rotulo_to_ops(ts: &mut Typesetter, page: &PageConfig, rotulo_top: f32, op: &OpeningPage, ops: &mut PageOps) {
+    elements_to_ops(ts, &op.cfg.elements, rotulo_top, &page.printable_rect(), op.number, op.title, ops);
+}
+
+/// Página especial → `PageOps` (vectorial). Réplica de `render_special_png`.
+fn special_to_ops(ts: &mut Typesetter, page: &PageConfig, sp: &SpecialPage, img: Option<ImageData>, number: i32, recto: bool, draw_folio: bool) -> PageOps {
+    let mut ops = PageOps::default();
+    ops.under_rects.push(RectFill { x: 0.0, y: 0.0, w: page.width, h: page.height, color: [255, 255, 255, 255] });
+    if sp.is_blank() {
+        return ops;
+    }
+    let body = page.body_rect(recto);
+    // Imagen full-page (a sangre o dentro del cuerpo), con su object-fit. Misma lógica
+    // de encaje/clip que `insert_to_ops`.
+    if let Some(im) = img {
+        use crate::layout::ObjectFit;
+        let target = if sp.image_bleed { Rectf { x: 0.0, y: 0.0, w: page.width, h: page.height } } else { body };
+        let (dst, clip) = match sp.image_fit {
+            ObjectFit::Contain => (fit_inside(&target, im.w, im.h), None),
+            ObjectFit::Fill => (target, None),
+            ObjectFit::Cover => {
+                let scale = (target.w / im.w as f32).max(target.h / im.h as f32);
+                let (dw, dh) = (im.w as f32 * scale, im.h as f32 * scale);
+                let cover = Rectf { x: target.x + (target.w - dw) / 2.0, y: target.y + (target.h - dh) / 2.0, w: dw, h: dh };
+                (cover, Some((target.x, target.y, target.w, target.h)))
+            }
+        };
+        ops.images.push(crate::pdf::ImageDraw { x: dst.x, y: dst.y, w: dst.w, h: dst.h, rgba: unpremultiply(im.rgba), iw: im.w, ih: im.h, clip });
+    }
+    let stack = special::stack_height(&sp.elements);
+    let top = special::block_top(sp.block, &body, stack);
+    elements_to_ops(ts, &sp.elements, top, &body, 0, "", &mut ops);
+    if draw_folio {
+        if let Some(txt) = special::folio_text(sp.folio, number) {
+            let fw = ts.measure_text(&txt);
+            let fx = body.x + (body.w - fw) / 2.0;
+            let fy = page.printable_bottom() - page.line_height;
+            ops.texts.push(TextRun { text: txt, x: fx, baseline: fy + ASCENT_RATIO * page.font_size, size: page.font_size, bold: false, italic: false, color: PDF_FOLIO_INK });
+        }
+    }
+    ops
 }
 
 /// Letra capital → TextRun. Réplica de `Typesetter::draw_capital` (drop/colgante).
@@ -831,19 +1022,22 @@ pub fn render_document_pdf(
     chapters: &[Chapter],
     folio: &FolioConfig,
     opening: &OpeningConfig,
+    specials: &[SpecialInput],
     inserts: &[InsertInput],
     page_overrides: &[PageOverride],
+    running: &[RunningInput],
 ) -> Result<Vec<u8>, String> {
-    let cfg = flow_cfg(opts);
+    let cfg = flow_cfg(opts, page);
+    let sp_pages: Vec<SpecialPage> = specials.iter().map(|s| s.page.clone()).collect();
     let (preps, chapflows, body_top, body_bottom) = prepare_chapters(ts, page, chapters, folio, opening);
-    let mut resolved = resolve_inserts(page, inserts);
+    let mut resolved = resolve_inserts(page, inserts, folio.number_start);
     let pages = {
         let geom = geom_of(&resolved);
-        ts.flow_document(page, &geom, cfg, body_top, body_bottom, &chapflows, folio.chapter_start_recto, folio.number_start)
+        ts.flow_document(page, &geom, cfg, body_top, body_bottom, &chapflows, &sp_pages, &opts.scene_break, folio.chapter_start_recto, folio.number_start)
     };
     layout_captions(ts, page, inserts, &mut resolved);
 
-    pdfize_pages(ts, page, chapters, folio, opening, &preps, &resolved, &pages, folio.number_start, page_overrides)
+    pdfize_pages(ts, page, chapters, folio, opening, specials, running, &preps, &resolved, &pages, folio.number_start, page_overrides)
 }
 
 /// Renderiza UN capítulo a su propio PDF, como si arrancara en el folio `start_number`.
@@ -861,16 +1055,16 @@ pub fn render_chapter_pdf(
     inserts: &[InsertInput],
     start_number: i32,
 ) -> Result<Vec<u8>, String> {
-    let cfg = flow_cfg(opts);
+    let cfg = flow_cfg(opts, page);
     let chapters = std::slice::from_ref(chapter);
     let (preps, chapflows, body_top, body_bottom) = prepare_chapters(ts, page, chapters, folio, opening);
-    let mut resolved = resolve_inserts(page, inserts);
+    let mut resolved = resolve_inserts(page, inserts, start_number);
     let pages = {
         let geom = geom_of(&resolved);
-        ts.flow_document(page, &geom, cfg, body_top, body_bottom, &chapflows, folio.chapter_start_recto, start_number)
+        ts.flow_document(page, &geom, cfg, body_top, body_bottom, &chapflows, &[], &opts.scene_break, folio.chapter_start_recto, start_number)
     };
     layout_captions(ts, page, inserts, &mut resolved);
-    pdfize_pages(ts, page, chapters, folio, opening, &preps, &resolved, &pages, start_number, &[])
+    pdfize_pages(ts, page, chapters, folio, opening, &[], &[], &preps, &resolved, &pages, start_number, &[])
 }
 
 /// Núcleo de dibujo PDF compartido por libro-entero y por-capítulo: convierte páginas
@@ -883,6 +1077,8 @@ fn pdfize_pages(
     chapters: &[Chapter],
     folio: &FolioConfig,
     opening: &OpeningConfig,
+    specials: &[SpecialInput],
+    running: &[RunningInput],
     preps: &[ChapterPrep],
     resolved: &[Resolved],
     pages: &[PageLayout],
@@ -891,24 +1087,34 @@ fn pdfize_pages(
 ) -> Result<Vec<u8>, String> {
     let no_folio: std::collections::HashSet<usize> =
         page_overrides.iter().filter(|o| o.no_folio).map(|o| o.page).collect();
+    let nums = display_numbers(pages, number_start);
 
-    let pr = page.printable_rect();
     let body_fs = page.font_size;
     let mut page_ops: Vec<PageOps> = Vec::with_capacity(pages.len());
 
     for (idx, pl) in pages.iter().enumerate() {
         let physical = idx + 1;
+        // Paridad de ESTA hoja física → área imprimible espejada en verso.
+        let recto = folio::number_is_recto(idx as i32 + number_start);
+        // Página especial (front/back matter): se dibuja aparte (sin flujo de cuerpo).
+        if let Some(si) = pl.special {
+            let si_in = &specials[si];
+            let draw_folio = !no_folio.contains(&physical);
+            page_ops.push(special_to_ops(ts, page, &si_in.page, si_in.image, nums[idx], recto, draw_folio));
+            continue;
+        }
+        let pr = page.body_rect(recto);
         let mut ops = PageOps::default();
         // Fondo blanco (toda la hoja) + borde imprimible.
         ops.under_rects.push(RectFill { x: 0.0, y: 0.0, w: page.width, h: page.height, color: [255, 255, 255, 255] });
         border_rects(&pr, &mut ops.under_rects);
 
-        // Insertos de esta hoja (imagen|placeholder + marco). Las hojas en blanco no llevan.
-        let page_inserts: Vec<&Resolved> = if pl.is_blank {
-            Vec::new()
-        } else {
-            resolved.iter().filter(|r| r.page == physical).collect()
-        };
+        // Motivos repetidos (fondo) + insertos de esta hoja. Las blancas no llevan.
+        let running_res = running_for_page(running, page, pl, physical, recto);
+        let mut page_inserts: Vec<&Resolved> = running_res.iter().collect();
+        if !pl.is_blank {
+            page_inserts.extend(resolved.iter().filter(|r| r.page == physical));
+        }
         for ins in &page_inserts {
             insert_to_ops(ins, &mut ops);
         }
@@ -917,7 +1123,8 @@ fn pdfize_pages(
         let title = chapters.get(pl.chapter_index).map(|c| c.title.as_str()).unwrap_or("");
         let is_opening = opening.enabled && pl.is_chapter_start && !pl.is_blank;
         let meta = PageMeta {
-            number: idx as i32 + number_start,
+            number: nums[idx],
+            recto,
             chapter_title: title.to_string(),
             is_chapter_start: pl.is_chapter_start,
             is_blank: pl.is_blank,
@@ -942,7 +1149,8 @@ fn pdfize_pages(
                 title,
                 number: pl.chapter_index + 1,
                 capital_letter: preps[pl.chapter_index].capital_letter.as_deref(),
-                capital_hole: preps[pl.chapter_index].capital_hole,
+                // x según paridad de la hoja (placeholder recto de prepare_chapters).
+                capital_hole: preps[pl.chapter_index].capital_hole.map(|mut h| { h.x = page.body_left(recto); h }),
             };
             let rotulo_top = folio.body_top(page) + op.cfg.sink;
             rotulo_to_ops(ts, page, rotulo_top, &op, &mut ops);
@@ -970,11 +1178,11 @@ pub fn paginate(
     opening: &OpeningConfig,
     inserts: &[InsertInput],
 ) -> Vec<ChapterSpan> {
-    let cfg = flow_cfg(opts);
+    let cfg = flow_cfg(opts, page);
     let (_preps, chapflows, body_top, body_bottom) = prepare_chapters(ts, page, chapters, folio, opening);
-    let resolved = resolve_inserts(page, inserts);
+    let resolved = resolve_inserts(page, inserts, folio.number_start);
     let geom = geom_of(&resolved);
-    let pages = ts.flow_document(page, &geom, cfg, body_top, body_bottom, &chapflows, folio.chapter_start_recto, folio.number_start);
+    let pages = ts.flow_document(page, &geom, cfg, body_top, body_bottom, &chapflows, &[], &opts.scene_break, folio.chapter_start_recto, folio.number_start);
 
     // Tally de páginas por chapter_index, en orden de aparición.
     let mut spans: Vec<ChapterSpan> = Vec::new();
@@ -1002,15 +1210,15 @@ pub fn render_chapter(
     inserts: &[InsertInput],
     start_number: i32,
 ) -> Result<Vec<PageImage>, String> {
-    let cfg = flow_cfg(opts);
+    let cfg = flow_cfg(opts, page);
     let chapters = std::slice::from_ref(chapter);
     let (preps, chapflows, body_top, body_bottom) = prepare_chapters(ts, page, chapters, folio, opening);
-    let mut resolved = resolve_inserts(page, inserts);
+    let mut resolved = resolve_inserts(page, inserts, start_number);
     let pages = {
         let geom = geom_of(&resolved);
         // number_start = start_number → la paridad/blank del capítulo usan su offset real.
-        ts.flow_document(page, &geom, cfg, body_top, body_bottom, &chapflows, folio.chapter_start_recto, start_number)
+        ts.flow_document(page, &geom, cfg, body_top, body_bottom, &chapflows, &[], &opts.scene_break, folio.chapter_start_recto, start_number)
     };
     layout_captions(ts, page, inserts, &mut resolved);
-    rasterize_pages(ts, page, opts, chapters, folio, opening, &preps, &chapflows, &resolved, &pages, start_number, &[], body_top)
+    rasterize_pages(ts, page, opts, chapters, folio, opening, &[], &[], &preps, &chapflows, &resolved, &pages, start_number, &[], body_top)
 }

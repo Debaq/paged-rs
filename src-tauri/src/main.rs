@@ -14,11 +14,13 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 use tiny_skia::Pixmap;
 
-use paged_rs::engine::Typesetter;
+use paged_rs::engine::{SceneBreakConfig, Typesetter};
 use paged_rs::folio::{Chapter, FolioConfig};
 use paged_rs::layout::{place_image, ImageSpec, PageConfig, Rectf};
 use paged_rs::opening::OpeningConfig;
 use paged_rs::render::{self, ImageData, InsertInput, PageOverride, RenderOpts, SilParams};
+use paged_rs::running::RunningInsert;
+use paged_rs::special::SpecialPage;
 use paged_rs::silhouette::{BlockMode, SilMode};
 
 /// Estado compartido: el Typesetter reusa fuentes/glifos; `png_cache` evita re-decodificar
@@ -130,6 +132,24 @@ struct RenderReq {
     /// NUEVO (aditivo): overrides por hoja física.
     #[serde(default)]
     page_overrides: Vec<PageOverrideReq>,
+    /// NUEVO (aditivo): páginas especiales (front/back matter): portada, legal,
+    /// dedicatoria, índice, colofón, blancas… Vacío = libro solo de capítulos (compat).
+    #[serde(default)]
+    specials: Vec<SpecialPage>,
+    /// NUEVO (aditivo): motivos repetidos (imagen decorativa en cada hoja de un ámbito).
+    #[serde(default)]
+    running: Vec<RunningInsert>,
+    /// NUEVO (aditivo): tipografía de párrafo. Sangría de 1ª línea (px), espacio entre
+    /// párrafos (em del cuerpo) y comillas tipográficas. Defaults = comportamiento previo.
+    #[serde(default)]
+    paragraph_indent: f32,
+    #[serde(default = "default_para_em")]
+    para_spacing_em: f32,
+    #[serde(default)]
+    smart_quotes: bool,
+    /// NUEVO (aditivo): separador de escena (***/--- → ornamento/espacio). Default None.
+    #[serde(default)]
+    scene_break: SceneBreakConfig,
     /// Calidad de imágenes para el PDF: "preview" (reducidas ~1000px, PDF ligero) o
     /// "final" (originales a resolución completa). Solo afecta el buffer, no la geometría.
     #[serde(default = "default_quality")]
@@ -138,6 +158,10 @@ struct RenderReq {
 
 fn default_quality() -> String {
     "preview".to_string()
+}
+
+fn default_para_em() -> f32 {
+    0.4
 }
 
 /// Un inserto del nuevo modelo (varios por página, cada uno con su config).
@@ -162,9 +186,10 @@ struct PageOverrideReq {
     no_folio: bool,
 }
 
-/// Config de silueta normalizada (independiente de legacy vs inserts).
+/// Config de silueta normalizada (independiente de legacy vs inserts). La silueta es
+/// SOLO un modo de exclusión (wrap por contorno) sobre la imagen del inserto; el `src`
+/// vive en `InsItem`, no aquí, para que la imagen se muestre con o sin silueta.
 struct SilCfg {
-    src: String,
     threshold: u8,
     mode: SilMode,
     epsilon: f32,
@@ -172,12 +197,14 @@ struct SilCfg {
     block: BlockMode,
 }
 
-/// Inserto normalizado (de legacy o de la lista).
+/// Inserto normalizado (de legacy o de la lista). `src` = imagen a dibujar (vacío =
+/// caja placeholder). `sil` = exclusión por contorno opcional ENCIMA de esa imagen.
 struct InsItem {
     page: usize,
     spec: ImageSpec,
     caption: String,
     columns: bool,
+    src: String,
     sil: Option<SilCfg>,
 }
 
@@ -213,9 +240,10 @@ struct DocResponse {
 /// `false` — si no, un capítulo sin insertos recibiría el inserto legacy fantasma en
 /// TODOS los capítulos (bug del cubo repetido en pág 2 de cada capítulo).
 fn normalize_items(req: &RenderReq, allow_legacy: bool) -> Vec<InsItem> {
+    // La silueta requiere imagen (lee su alfa): sin `src` no hay silueta posible.
     let to_sil = |silhouette: bool, src: &str, thr: u8, infil: bool, block: BlockMode, mode: SilMode, eps: f32| {
         if silhouette && !src.trim().is_empty() {
-            Some(SilCfg { src: src.to_string(), threshold: thr, mode, epsilon: eps, infiltrate: infil, block })
+            Some(SilCfg { threshold: thr, mode, epsilon: eps, infiltrate: infil, block })
         } else {
             None
         }
@@ -229,6 +257,7 @@ fn normalize_items(req: &RenderReq, allow_legacy: bool) -> Vec<InsItem> {
             spec: req.spec,
             caption: req.caption.clone(),
             columns: req.split_columns,
+            src: req.image_src.clone(),
             sil: to_sil(req.silhouette, &req.image_src, req.alpha_threshold, req.silhouette_infiltrate, req.silhouette_block, req.silhouette_mode, req.silhouette_epsilon),
         }]
     } else {
@@ -239,6 +268,7 @@ fn normalize_items(req: &RenderReq, allow_legacy: bool) -> Vec<InsItem> {
                 spec: r.spec,
                 caption: r.caption.clone(),
                 columns: r.split_columns,
+                src: r.image_src.clone(),
                 sil: to_sil(r.silhouette, &r.image_src, r.alpha_threshold, r.silhouette_infiltrate, r.silhouette_block, r.silhouette_mode, r.silhouette_epsilon),
             })
             .collect()
@@ -249,12 +279,13 @@ fn normalize_items(req: &RenderReq, allow_legacy: bool) -> Vec<InsItem> {
 /// imágenes de insertos presentes en `items` (= páginas incluidas).
 fn ensure_cache(cache: &mut HashMap<String, (u32, u32, Vec<u8>)>, items: &[InsItem], preview: bool) -> Result<(), String> {
     for it in items {
-        if let Some(s) = &it.sil {
-            let key = cache_key(&s.src, preview);
-            if !cache.contains_key(&key) {
-                let decoded = decode_image(&s.src, preview)?;
-                cache.insert(key, decoded);
-            }
+        if it.src.trim().is_empty() {
+            continue; // sin imagen → caja placeholder, nada que decodificar
+        }
+        let key = cache_key(&it.src, preview);
+        if !cache.contains_key(&key) {
+            let decoded = decode_image(&it.src, preview)?;
+            cache.insert(key, decoded);
         }
     }
     Ok(())
@@ -266,14 +297,73 @@ fn build_inputs<'a>(items: &'a [InsItem], cache: &'a HashMap<String, (u32, u32, 
     items
         .iter()
         .map(|it| {
-            let image = it.sil.as_ref().map(|s| {
-                let (w, h, rgba) = &cache[&cache_key(&s.src, preview)];
-                ImageData { rgba, w: *w, h: *h }
-            });
+            // Imagen SIEMPRE que haya src (con o sin silueta). Sin src → None (placeholder).
+            let image = cache.get(&cache_key(&it.src, preview)).map(|(w, h, rgba)| ImageData { rgba, w: *w, h: *h });
+            // Silueta = exclusión por contorno opcional ENCIMA de esa imagen (lee su alfa).
             let sil = it.sil.as_ref().map(|s| SilParams {
                 threshold: s.threshold, swap: it.spec.gutter.left, mode: s.mode, epsilon: s.epsilon, infiltrate: s.infiltrate, block: s.block,
             });
             InsertInput { page: it.page, spec: it.spec, caption: it.caption.clone(), columns: it.columns, image, sil }
+        })
+        .collect()
+}
+
+/// Decodifica (lazy) al caché las imágenes full-page de las páginas especiales.
+fn ensure_special_cache(cache: &mut HashMap<String, (u32, u32, Vec<u8>)>, specials: &[SpecialPage], preview: bool) -> Result<(), String> {
+    for sp in specials {
+        if sp.image_src.trim().is_empty() {
+            continue;
+        }
+        let key = cache_key(&sp.image_src, preview);
+        if !cache.contains_key(&key) {
+            let decoded = decode_image(&sp.image_src, preview)?;
+            cache.insert(key, decoded);
+        }
+    }
+    Ok(())
+}
+
+/// Empareja cada página especial (config) con los píxeles de su imagen (del caché).
+fn build_special_inputs<'a>(specials: &[SpecialPage], cache: &'a HashMap<String, (u32, u32, Vec<u8>)>, preview: bool) -> Vec<render::SpecialInput<'a>> {
+    specials
+        .iter()
+        .map(|sp| {
+            let image = if sp.image_src.trim().is_empty() {
+                None
+            } else {
+                cache.get(&cache_key(&sp.image_src, preview)).map(|(w, h, rgba)| ImageData { rgba, w: *w, h: *h })
+            };
+            render::SpecialInput { page: sp.clone(), image }
+        })
+        .collect()
+}
+
+/// Decodifica (lazy) al caché las imágenes de los motivos repetidos.
+fn ensure_running_cache(cache: &mut HashMap<String, (u32, u32, Vec<u8>)>, running: &[RunningInsert], preview: bool) -> Result<(), String> {
+    for ru in running {
+        if ru.image_src.trim().is_empty() {
+            continue;
+        }
+        let key = cache_key(&ru.image_src, preview);
+        if !cache.contains_key(&key) {
+            let decoded = decode_image(&ru.image_src, preview)?;
+            cache.insert(key, decoded);
+        }
+    }
+    Ok(())
+}
+
+/// Empareja cada motivo repetido (config) con los píxeles de su imagen (del caché).
+fn build_running_inputs<'a>(running: &[RunningInsert], cache: &'a HashMap<String, (u32, u32, Vec<u8>)>, preview: bool) -> Vec<render::RunningInput<'a>> {
+    running
+        .iter()
+        .map(|ru| {
+            let image = if ru.image_src.trim().is_empty() {
+                None
+            } else {
+                cache.get(&cache_key(&ru.image_src, preview)).map(|(w, h, rgba)| ImageData { rgba, w: *w, h: *h })
+            };
+            render::RunningInput { cfg: ru.clone(), image }
         })
         .collect()
 }
@@ -287,7 +377,11 @@ fn render_document(state: State<AppState>, req: RenderReq) -> Result<DocResponse
     let items = normalize_items(&req, true); // PNG: compat legacy (contrato viejo)
     // El raster (PNG) usa SIEMPRE resolución completa (fidelidad/tests de píxeles).
     ensure_cache(&mut cache, &items, false)?;
+    ensure_special_cache(&mut cache, &req.specials, false)?;
+    ensure_running_cache(&mut cache, &req.running, false)?;
     let insert_inputs = build_inputs(&items, &cache, false);
+    let special_inputs = build_special_inputs(&req.specials, &cache, false);
+    let running_inputs = build_running_inputs(&req.running, &cache, false);
 
     let overrides: Vec<PageOverride> =
         req.page_overrides.iter().map(|o| PageOverride { page: o.page, no_folio: o.no_folio }).collect();
@@ -297,15 +391,23 @@ fn render_document(state: State<AppState>, req: RenderReq) -> Result<DocResponse
         hyphenate: req.hyphenate,
         widows: req.widows,
         debug: req.debug,
+        paragraph_indent: req.paragraph_indent,
+        para_spacing_em: req.para_spacing_em,
+        smart_quotes: req.smart_quotes,
+        scene_break: req.scene_break.clone(),
     };
 
     let pages = render::render_document(
-        &mut ts, &req.page, &opts, &req.chapters, &req.folio, &req.opening, &insert_inputs, &overrides,
+        &mut ts, &req.page, &opts, &req.chapters, &req.folio, &req.opening, &special_inputs, &insert_inputs, &overrides, &running_inputs,
     )?;
     drop(cache);
 
-    // Rects del PRIMER inserto (panel de info; compat con el contrato).
-    let first = items.first().map(|it| place_image(&req.page, &it.spec));
+    // Rects del PRIMER inserto (panel de info; compat con el contrato). Paridad según
+    // su página física (number_is_recto) para que coincida con el render espejado.
+    let first = items.first().map(|it| {
+        let recto = paged_rs::folio::number_is_recto(req.folio.number_start + it.page.max(1) as i32 - 1);
+        place_image(&req.page, &it.spec, recto)
+    });
     let (visual, frame_rect, exclusion, has_caption) = match first {
         Some(p) => (p.visual, p.frame_rect, p.exclusion, p.caption.is_some()),
         None => (Rectf { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, Rectf { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, Rectf { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, false),
@@ -347,14 +449,18 @@ fn render_pdf(state: State<AppState>, req: RenderReq) -> Result<PdfResponse, Str
     let preview = req.quality != "final"; // default y cualquier valor != final → preview
     let items = normalize_items(&req, false); // PDF: inserts explícitos, sin fantasma legacy
     ensure_cache(&mut cache, &items, preview)?;
+    ensure_special_cache(&mut cache, &req.specials, preview)?;
+    ensure_running_cache(&mut cache, &req.running, preview)?;
     let insert_inputs = build_inputs(&items, &cache, preview);
+    let special_inputs = build_special_inputs(&req.specials, &cache, preview);
+    let running_inputs = build_running_inputs(&req.running, &cache, preview);
 
     let overrides: Vec<PageOverride> =
         req.page_overrides.iter().map(|o| PageOverride { page: o.page, no_folio: o.no_folio }).collect();
 
-    let opts = RenderOpts { justify: req.justify, hyphenate: req.hyphenate, widows: req.widows, debug: req.debug };
+    let opts = RenderOpts { justify: req.justify, hyphenate: req.hyphenate, widows: req.widows, debug: req.debug, paragraph_indent: req.paragraph_indent, para_spacing_em: req.para_spacing_em, smart_quotes: req.smart_quotes, scene_break: req.scene_break.clone() };
 
-    let bytes = render::render_document_pdf(&mut ts, &req.page, &opts, &req.chapters, &req.folio, &req.opening, &insert_inputs, &overrides)?;
+    let bytes = render::render_document_pdf(&mut ts, &req.page, &opts, &req.chapters, &req.folio, &req.opening, &special_inputs, &insert_inputs, &overrides, &running_inputs)?;
 
     // Cuenta de hojas barata (mismo layout) para que el frontend dimensione el visor.
     let pages = render::paginate(&mut ts, &req.page, &opts, &req.chapters, &req.folio, &req.opening, &insert_inputs)
@@ -389,7 +495,7 @@ fn paginate_doc(state: State<AppState>, req: RenderReq) -> Result<Vec<SpanDto>, 
     let items = normalize_items(&req, false);
     ensure_cache(&mut cache, &items, preview)?;
     let insert_inputs = build_inputs(&items, &cache, preview);
-    let opts = RenderOpts { justify: req.justify, hyphenate: req.hyphenate, widows: req.widows, debug: req.debug };
+    let opts = RenderOpts { justify: req.justify, hyphenate: req.hyphenate, widows: req.widows, debug: req.debug, paragraph_indent: req.paragraph_indent, para_spacing_em: req.para_spacing_em, smart_quotes: req.smart_quotes, scene_break: req.scene_break.clone() };
     let spans = render::paginate(&mut ts, &req.page, &opts, &req.chapters, &req.folio, &req.opening, &insert_inputs)
         .into_iter()
         .map(|s| SpanDto { chapter_index: s.chapter_index, start_number: s.start_number, page_count: s.page_count })
@@ -408,7 +514,7 @@ fn render_chapter(state: State<AppState>, req: RenderReq, start_number: i32) -> 
     let items = normalize_items(&req, false);
     ensure_cache(&mut cache, &items, preview)?;
     let insert_inputs = build_inputs(&items, &cache, preview);
-    let opts = RenderOpts { justify: req.justify, hyphenate: req.hyphenate, widows: req.widows, debug: req.debug };
+    let opts = RenderOpts { justify: req.justify, hyphenate: req.hyphenate, widows: req.widows, debug: req.debug, paragraph_indent: req.paragraph_indent, para_spacing_em: req.para_spacing_em, smart_quotes: req.smart_quotes, scene_break: req.scene_break.clone() };
 
     let chapter = req.chapters.first().ok_or("render_chapter: req.chapters vacío")?;
     let bytes = render::render_chapter_pdf(&mut ts, &req.page, &opts, chapter, &req.folio, &req.opening, &insert_inputs, start_number)?;

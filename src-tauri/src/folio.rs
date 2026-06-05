@@ -35,6 +35,24 @@ pub struct BandConfig {
     pub mirror: bool,
 }
 
+/// Folio en el MARGEN EXTERIOR (lateral), en vez de (o además de) header/footer.
+/// Outer = derecha en recto (impar), izquierda en verso (par): se espeja por paridad.
+/// `vpos` lo posiciona verticalmente. Texto horizontal (sin rotar).
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct SideBandConfig {
+    pub enabled: bool,
+    /// Qué se muestra (normalmente `PageNumber`, pero sirve cualquier campo).
+    pub field: FieldKind,
+    /// Posición vertical dentro del imprimible: 0.0 = arriba, 0.5 = centro, 1.0 = abajo.
+    pub vpos: f32,
+}
+
+impl Default for SideBandConfig {
+    fn default() -> Self {
+        Self { enabled: false, field: FieldKind::PageNumber, vpos: 0.5 }
+    }
+}
+
 /// Configuración global de folios.
 #[derive(Clone, Debug, Deserialize)]
 pub struct FolioConfig {
@@ -53,6 +71,18 @@ pub struct FolioConfig {
     pub hide_footer_on_chapter_start: bool,
     pub header: BandConfig,
     pub footer: BandConfig,
+    /// Folio en el margen exterior (lateral). Default: desactivado (compat total).
+    #[serde(default)]
+    pub side: SideBandConfig,
+    /// Pasa TODO el texto de folios a MAYÚSCULAS (header/footer/lateral).
+    #[serde(default)]
+    pub uppercase: bool,
+    /// `FixedText` distinto por paridad: recto (impar) / verso (par). Vacío → cae a
+    /// `fixed_text` (compat). Para "título de libro en verso, capítulo en recto", etc.
+    #[serde(default)]
+    pub fixed_recto: String,
+    #[serde(default)]
+    pub fixed_verso: String,
 }
 
 impl FolioConfig {
@@ -130,7 +160,12 @@ fn default_lang() -> String {
 /// Datos de la página que el folio necesita (los produce el orquestador a partir del
 /// PageLayout del motor).
 pub struct PageMeta {
+    /// Número MOSTRADO en el folio (puede diferir de la hoja física: numeración dual,
+    /// front matter en romanos reiniciado, cuerpo en árabes desde 1…).
     pub number: i32,
+    /// Paridad recto/verso de la HOJA FÍSICA (no del número mostrado). Desacoplada para
+    /// que el espejo interior/exterior no dependa de la numeración dual.
+    pub recto: bool,
     pub chapter_title: String,
     pub is_chapter_start: bool,
     pub is_blank: bool,
@@ -152,14 +187,19 @@ pub struct FolioLine {
 }
 
 fn field_text(kind: FieldKind, meta: &PageMeta, cfg: &FolioConfig) -> String {
-    match kind {
+    let s = match kind {
         FieldKind::None => String::new(),
         FieldKind::PageNumber => meta.number.to_string(),
         FieldKind::BookTitle => cfg.book_title.clone(),
         FieldKind::Author => cfg.author.clone(),
         FieldKind::ChapterTitle => meta.chapter_title.clone(),
-        FieldKind::FixedText => cfg.fixed_text.clone(),
-    }
+        // Texto fijo por paridad: recto/verso si están seteados, si no el genérico.
+        FieldKind::FixedText => {
+            let by_parity = if meta.recto { &cfg.fixed_recto } else { &cfg.fixed_verso };
+            if by_parity.trim().is_empty() { cfg.fixed_text.clone() } else { by_parity.clone() }
+        }
+    };
+    if cfg.uppercase { s.to_uppercase() } else { s }
 }
 
 /// Resuelve las 3 posiciones de una banda a (campo, alineación) según paridad.
@@ -196,7 +236,7 @@ pub fn folio_lines(cfg: &FolioConfig, page: &PageConfig, meta: &PageMeta) -> Vec
     if !cfg.enabled || meta.is_blank {
         return out; // páginas en blanco: sin folios
     }
-    let recto = number_is_recto(meta.number); // impar = recto (derecha)
+    let recto = meta.recto; // paridad de la hoja física (no del número mostrado)
 
     let show_header = !(meta.is_chapter_start && cfg.hide_header_on_chapter_start);
     if show_header && cfg.header_h > 0.0 {
@@ -206,5 +246,34 @@ pub fn folio_lines(cfg: &FolioConfig, page: &PageConfig, meta: &PageMeta) -> Vec
     if show_footer && cfg.footer_h > 0.0 {
         push_band(&mut out, &cfg.footer, cfg.footer_band(page, recto), recto, meta, cfg);
     }
+    if let Some(l) = side_folio_line(cfg, page, meta) {
+        out.push(l);
+    }
     out
+}
+
+/// Línea de folio en el margen EXTERIOR (lateral). La franja exterior depende de la
+/// paridad: en recto está a la derecha del cuerpo, en verso a la izquierda. El texto se
+/// centra en esa franja y se ubica verticalmente con `vpos`. Reusa el mismo `FolioLine`
+/// que header/footer → lo coloca `layout_folio` sin ramas nuevas en el render.
+fn side_folio_line(cfg: &FolioConfig, page: &PageConfig, meta: &PageMeta) -> Option<FolioLine> {
+    let s = &cfg.side;
+    if !s.enabled {
+        return None;
+    }
+    let text = field_text(s.field, meta, cfg);
+    if text.trim().is_empty() {
+        return None;
+    }
+    // Franja del margen exterior según paridad (recto = derecha, verso = izquierda).
+    let (x, w) = if meta.recto {
+        let x0 = page.body_right(true); // borde exterior del cuerpo en recto
+        (x0, page.width - x0)
+    } else {
+        (0.0, page.body_left(false)) // margen exterior izquierdo en verso
+    };
+    let (top, bottom) = (page.printable_top(), page.printable_bottom());
+    let cy = top + s.vpos.clamp(0.0, 1.0) * (bottom - top); // centro vertical pedido
+    let band = Rectf { x, y: cy - page.line_height / 2.0, w, h: page.line_height };
+    Some(FolioLine { text, align: HAlign::Center, band })
 }

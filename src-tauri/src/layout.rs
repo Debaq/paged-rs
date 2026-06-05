@@ -105,10 +105,16 @@ impl PageConfig {
         self.height - self.margin_bottom()
     }
     pub fn printable_rect(&self) -> Rectf {
+        self.body_rect(true)
+    }
+    /// Área imprimible ESPEJADA por paridad: x/ancho usan `body_left/right(recto)`,
+    /// top/bottom no espejan. Es lo que deben usar los elementos que se dibujan por
+    /// hoja (recuadro guía, anclaje de imágenes, capital) para no desalinear en verso.
+    pub fn body_rect(&self, recto: bool) -> Rectf {
         Rectf {
-            x: self.printable_left(),
+            x: self.body_left(recto),
             y: self.printable_top(),
-            w: self.printable_right() - self.printable_left(),
+            w: self.body_right(recto) - self.body_left(recto),
             h: self.printable_bottom() - self.printable_top(),
         }
     }
@@ -206,10 +212,11 @@ pub fn image_rect_for_position(
     img_h: f32,
     pad_x: f32,
     pad_y: f32,
+    recto: bool,
 ) -> Rectf {
     anchor_in_box(
-        page.printable_left(),
-        page.printable_right(),
+        page.body_left(recto),
+        page.body_right(recto),
         page.printable_top(),
         page.printable_bottom(),
         position,
@@ -248,13 +255,14 @@ pub fn image_rect(
     img_h: f32,
     pad_x: f32,
     pad_y: f32,
+    recto: bool,
 ) -> Rectf {
     match mode {
-        ImageMode::Box => image_rect_for_position(page, position, img_w, img_h, pad_x, pad_y),
+        ImageMode::Box => image_rect_for_position(page, position, img_w, img_h, pad_x, pad_y, recto),
         ImageMode::Block => {
             // Ancho = área imprimible (=> 0 segmentos en su banda). Alto = img_h.
-            let pl = page.printable_left();
-            let pr = page.printable_right();
+            let pl = page.body_left(recto);
+            let pr = page.body_right(recto);
             let pt = page.printable_top();
             let pb = page.printable_bottom();
             let row = (position.clamp(1, 9) - 1) / 3;
@@ -270,7 +278,7 @@ pub fn image_rect(
             };
             Rectf { x: pl, y: y0 + sy * pad_y, w: pr - pl, h: img_h }
         }
-        ImageMode::FullPage => page.printable_rect(),
+        ImageMode::FullPage => page.body_rect(recto),
         ImageMode::Bleed => {
             anchor_in_box(0.0, page.width, 0.0, page.height, position, img_w, img_h, pad_x, pad_y)
         }
@@ -422,8 +430,8 @@ fn inflate_uniform(r: &Rectf, v: f32) -> Rectf {
 /// deriva hacia adentro, de modo que el marco queda SIEMPRE dentro del imprimible (no
 /// se sale al margen). El motor solo consume `exclusion`, que envuelve imagen + offset
 /// + marco + swap.
-pub fn place_image(page: &PageConfig, spec: &ImageSpec) -> ImagePlacement {
-    let pr = page.printable_rect();
+pub fn place_image(page: &PageConfig, spec: &ImageSpec, recto: bool) -> ImagePlacement {
+    let pr = page.body_rect(recto);
     let no_frame = spec.frame.style == FrameStyle::None;
     let offset = if no_frame { 0.0 } else { spec.frame.offset };
     let footprint = spec.frame.footprint();
@@ -473,8 +481,8 @@ pub fn place_image(page: &PageConfig, spec: &ImageSpec) -> ImagePlacement {
             // sale del imprimible (ni del anclaje del modo).
             let ow = spec.w + 2.0 * fe;
             let oh = spec.h + 2.0 * fe;
-            let outer = image_rect(page, spec.mode, spec.position, ow, oh, spec.pad_x, spec.pad_y);
-            let base_outer = image_rect(page, spec.mode, spec.position, ow, oh, 0.0, 0.0);
+            let outer = image_rect(page, spec.mode, spec.position, ow, oh, spec.pad_x, spec.pad_y, recto);
+            let base_outer = image_rect(page, spec.mode, spec.position, ow, oh, 0.0, 0.0, recto);
             let visual = inflate_uniform(&outer, -fe);
             let base = inflate_uniform(&base_outer, -fe);
             let frame_rect = inflate_uniform(&visual, offset);

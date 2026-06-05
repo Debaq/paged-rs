@@ -194,7 +194,67 @@ CHAPTERS (main.js) → state → buildReq() → invoke() → motor Rust → PDF
 
 ---
 
-## 6. Estructuras clave (referencia rápida)
+## 6. El modelo de imágenes (no confundir imagen con silueta)
+
+Es la fuente #1 de confusión al integrar el motor. **Imagen y silueta son cosas
+SEPARADAS:**
+
+- **Imagen** = los píxeles que se dibujan. Se pasa por inserto y se muestra SIEMPRE que
+  haya `src`, con o sin silueta.
+- **Silueta** = un modo de exclusión OPCIONAL (el texto rodea el contorno de la imagen
+  en vez de su caja rectangular). Lee el alfa de la imagen; **encima** de la misma imagen.
+
+> Regla: la silueta NO es lo que hace aparecer la imagen. Si atas el `src` de la imagen
+> a la silueta, sin silueta no hay imagen → cuadro vacío. (Era el bug del spike: el
+> `src` vivía dentro de la config de silueta. Corregido: `src` es campo propio del
+> inserto, `main.rs`.)
+
+### Contrato de la imagen — `ImageData` (`render.rs:23`)
+
+`rgba` DEBE ser **RGBA premultiplicado, 4 canales, `len == w*h*4`**:
+
+| Campo | Qué es | Cuidado |
+|---|---|---|
+| `rgba: &[u8]` | píxeles premultiplicados | referencia: el buffer debe vivir durante el render |
+| `w`, `h` | **píxeles REALES del bitmap** | NO el tamaño en página (eso es `ImageSpec.w/h`, en puntos) |
+
+- El motor **no infiere alfa**: PNG sin canal alfa → expandir a RGBA con alfa=255 antes.
+- Convención de alfa por backend (el motor la maneja solo): PNG usa premultiplicado
+  (`engine.rs:1385`); PDF lo des-premultiplica para krilla (`render.rs:745`).
+- Forma robusta de cumplir el contrato: decodificar con
+  `tiny_skia::Pixmap::decode_png` y usar `pm.data().to_vec()` (ya viene premultiplicado),
+  con `w/h = pm.width()/pm.height()`. Otros decoders (crate `image`) entregan **straight**
+  → hay que premultiplicar.
+
+### Cómo se arma un inserto — `InsertInput` (`render.rs:85`)
+
+```rust
+InsertInput {
+    page,                       // física 1-based (cuenta blanks de chapter_start_recto)
+    spec: ImageSpec { mode, position, w, h, /* pad, frame, gutter, object_fit, ... */ },
+    caption: String::new(),
+    columns: false,
+    image: Some(ImageData { rgba: &buf, w, h }),  // None = caja placeholder (azul)
+    sil: None,                  // Some(SilParams) → exclusión por contorno (lee alfa de image)
+}
+```
+
+Combinaciones (`render.rs`):
+
+| `image` | `sil` | Resultado |
+|---|---|---|
+| `Some` | `None` | imagen + exclusión RECTANGULAR (la caja del `spec`) |
+| `Some` | `Some` | imagen + exclusión por CONTORNO (el texto abraza la silueta) |
+| `None`  | `None` | caja placeholder azul `[70,130,180]` (fallback de diseño) |
+| `None`  | `Some` | la silueta se ignora (no hay alfa que leer) |
+
+Síntoma típico de contrato roto: **cuadro blanco** con el hueco reservado = `image:Some`
+pero el buffer es inválido (krilla lo descarta). Casi siempre `w/h` son el tamaño en
+página en vez de los píxeles reales → `w*h*4 ≠ rgba.len()`.
+
+---
+
+## 7. Estructuras clave (referencia rápida)
 
 | Struct | Dónde | Rol |
 |---|---|---|

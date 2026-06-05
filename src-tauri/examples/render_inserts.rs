@@ -28,7 +28,7 @@ fn folio_off() -> FolioConfig {
         enabled: false, header_h: 0.0, footer_h: 0.0, number_start: 1,
         book_title: String::new(), author: String::new(), fixed_text: String::new(),
         chapter_start_recto: false, hide_header_on_chapter_start: false, hide_footer_on_chapter_start: false,
-        header: band, footer: band,
+        header: band, footer: band, uppercase: false, fixed_recto: String::new(), fixed_verso: String::new(), side: Default::default(),
     }
 }
 fn opening_off() -> OpeningConfig {
@@ -75,7 +75,7 @@ fn main() {
     let mut ts = Typesetter::new(page.font_size, page.line_height);
     let text = format!("{BODY}\n\n{BODY}\n\n{BODY}");
     let doc = vec![Chapter { title: "Multi".into(), text: text.clone(), lang: "es".into(), runs: vec![] }];
-    let opts = |debug: bool| RenderOpts { justify: true, hyphenate: true, widows: true, debug };
+    let opts = |debug: bool| RenderOpts { justify: true, hyphenate: true, widows: true, debug, paragraph_indent: 0.0, para_spacing_em: 0.4, smart_quotes: false, scene_break: Default::default() };
 
     // Silueta (demonio) a la derecha.
     let (sw, sh, srgba) = decode("e785d71c-6a99-4dad-8819-03be096f8ab7.png");
@@ -99,7 +99,7 @@ fn main() {
     ];
 
     for (lbl, dbg) in [("dbg", true), ("clean", false)] {
-        let pages = render_document(&mut ts, &page, &opts(dbg), &doc, &folio_off(), &opening_off(), &make_inserts(), &[]).unwrap();
+        let pages = render_document(&mut ts, &page, &opts(dbg), &doc, &folio_off(), &opening_off(), &[], &make_inserts(), &[], &[]).unwrap();
         for (i, p) in pages.iter().enumerate() {
             std::fs::write(format!("/tmp/inserts_{lbl}_p{}.png", i + 1), &p.png).unwrap();
         }
@@ -109,17 +109,17 @@ fn main() {
     }
 
     // Continuidad con 2 insertos (caja-rect + silueta) en la misma página.
-    let box_pl = place_image(&page, &box_spec);
-    let sil_pl = place_image(&page, &sil_spec);
+    let box_pl = place_image(&page, &box_spec, true);
+    let sil_pl = place_image(&page, &sil_spec, true);
     let alpha: Vec<u8> = srgba.chunks_exact(4).map(|p| p[3]).collect();
     let sil = Silhouette::new(&alpha, sw, sh, sil_pl.visual, 128, 10.0, SilMode::A, false, BlockMode::Auto, 2.0, page.printable_left(), page.printable_right());
     let geom = vec![
         InsertGeom { page: 1, exclusion: box_pl.exclusion, silhouette: None, columns: false },
         InsertGeom { page: 1, exclusion: sil_pl.exclusion, silhouette: Some(&sil), columns: false },
     ];
-    let cfg = FlowConfig { justify: true, hyphenate: true, left_min: 2, right_min: 3, max_consec_hyphen: 2, widow_orphan_min: 2 };
+    let cfg = FlowConfig { justify: true, hyphenate: true, left_min: 2, right_min: 3, max_consec_hyphen: 2, widow_orphan_min: 2, indent: 0.0, para_gap: 11.7, smart_quotes: false };
     let flows = vec![ChapterFlow { text: text.clone(), lang: DocLang::from_code("es"), first_page_body_top: page.printable_top(), capital_hole: None, scaps: None, runs: vec![] }];
-    let pages = ts.flow_document(&page, &geom, cfg, page.printable_top(), page.printable_bottom(), &flows, false, 1);
+    let pages = ts.flow_document(&page, &geom, cfg, page.printable_top(), page.printable_bottom(), &flows, &[], &paged_rs::engine::SceneBreakConfig::default(), false, 1);
     let got = reconstruct(&pages);
     let want: Vec<String> = text.split_whitespace().map(|s| s.to_string()).collect();
     assert_eq!(got, want, "CONTINUIDAD ROTA con multi-inserto");
@@ -130,7 +130,7 @@ fn main() {
     f.enabled = true; f.footer_h = 30.0; f.header_h = 30.0;
     f.footer = BandConfig { left: FieldKind::None, center: FieldKind::None, right: FieldKind::PageNumber, mirror: true };
     let ov = vec![PageOverride { page: 1, no_folio: true }];
-    let pages = render_document(&mut ts, &page, &opts(false), &doc, &f, &opening_off(), &make_inserts(), &ov).unwrap();
+    let pages = render_document(&mut ts, &page, &opts(false), &doc, &f, &opening_off(), &[], &make_inserts(), &ov, &[]).unwrap();
     std::fs::write("/tmp/inserts_override_p1.png", &pages[0].png).unwrap();
     if pages.len() > 1 {
         std::fs::write("/tmp/inserts_override_p2.png", &pages[1].png).unwrap();
