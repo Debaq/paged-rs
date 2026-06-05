@@ -11,7 +11,8 @@
 use tiny_skia::{IntSize, Pixmap};
 
 use crate::engine::{Canvas, ChapterFlow, FlowConfig, HoleSource, InsertGeom, PageLayout, Placement, SceneBreakConfig, Typesetter};
-use crate::layout::place_image;
+use crate::layout::{is_stackable, place_image, place_stack};
+use std::collections::HashMap;
 use crate::folio::{self, Chapter, FolioConfig, FolioLine, HAlign, PageMeta};
 use crate::hyphen::DocLang;
 use crate::layout::{line_segments, FrameSpec, FrameStyle, ImagePlacement, ImageSpec, PageConfig, Rectf};
@@ -533,10 +534,18 @@ struct ChapterPrep {
 /// arranca cada capítulo y cuántas hojas ocupa → render incremental por capítulo.
 pub struct ChapterSpan {
     pub chapter_index: usize,
-    /// Folio (número de página) de la PRIMERA hoja del capítulo (incluye blank si lo hay).
+    /// Folio MOSTRADO (display) de la 1ª hoja del span: romano en front matter,
+    /// árabigo en el cuerpo (numeración dual, ver `display_numbers`).
     pub start_number: i32,
-    /// Hojas del capítulo (incluye el blank de "arranca en recto" si aplica).
+    /// Número FÍSICO de la 1ª hoja (1-based + number_start). Desacoplado de
+    /// `start_number` para la paridad recto/verso cuando hay numeración dual.
+    pub start_physical: i32,
+    /// Hojas del span (incluye el blank de "arranca en recto" si aplica).
     pub page_count: usize,
+    /// `Some(i)` = este span es la página especial `i` (front/back matter), NO un
+    /// capítulo de cuerpo. `None` = capítulo (o blank de capítulo). El llamador
+    /// rinde los specials con `render_special_pdf` y los capítulos con `render_chapter_pdf`.
+    pub special: Option<usize>,
 }
 
 /// `FlowConfig` desde las opciones de render (compartido). El `para_gap` se resuelve en
@@ -609,12 +618,37 @@ fn prepare_chapters(
 /// su página física (`number_is_recto(number_start + page - 1)`), igual que el motor.
 /// Así imagen, exclusión y silueta se espejan en verso (no quedan ancladas a recto).
 fn resolve_inserts<'a>(page: &PageConfig, inserts: &'a [InsertInput<'a>], number_start: i32) -> Vec<Resolved<'a>> {
+    // 1) Geometría por inserto. Los box-like que comparten (page, position) se apilan
+    //    como un grupo (place_stack) para que no se solapen; el resto va suelto.
+    let recto_of = |p: usize| crate::folio::number_is_recto(number_start + p as i32 - 1);
+    let mut placements: Vec<Option<crate::layout::ImagePlacement>> = vec![None; inserts.len()];
+    let mut groups: HashMap<(usize, u8), Vec<usize>> = HashMap::new();
+    for (i, ins) in inserts.iter().enumerate() {
+        if is_stackable(ins.spec.mode) {
+            groups.entry((ins.page.max(1), ins.spec.position)).or_default().push(i);
+        }
+    }
+    for ((p, _pos), idxs) in &groups {
+        let recto = recto_of(*p);
+        if idxs.len() == 1 {
+            placements[idxs[0]] = Some(place_image(page, &inserts[idxs[0]].spec, recto));
+        } else {
+            let specs: Vec<_> = idxs.iter().map(|&i| inserts[i].spec).collect();
+            let pls = place_stack(page, &specs, recto);
+            for (k, &i) in idxs.iter().enumerate() {
+                placements[i] = Some(pls[k]);
+            }
+        }
+    }
+
+    // 2) Construir los Resolved en orden, con la silueta anclada al visual ya resuelto.
     inserts
         .iter()
-        .map(|ins| {
+        .enumerate()
+        .map(|(i, ins)| {
             let p = ins.page.max(1);
-            let recto = crate::folio::number_is_recto(number_start + p as i32 - 1);
-            let placement = place_image(page, &ins.spec, recto);
+            let recto = recto_of(p);
+            let placement = placements[i].unwrap_or_else(|| place_image(page, &ins.spec, recto));
             let silhouette = match (ins.image.as_ref(), ins.sil.as_ref()) {
                 (Some(img), Some(s)) => {
                     let alpha: Vec<u8> = img.rgba.chunks_exact(4).map(|p| p[3]).collect();
@@ -1037,7 +1071,7 @@ pub fn render_document_pdf(
     };
     layout_captions(ts, page, inserts, &mut resolved);
 
-    pdfize_pages(ts, page, chapters, folio, opening, specials, running, &preps, &resolved, &pages, folio.number_start, page_overrides)
+    pdfize_pages(ts, page, chapters, folio, opening, specials, running, &preps, &resolved, &pages, folio.number_start, folio.number_start, page_overrides)
 }
 
 /// Renderiza UN capítulo a su propio PDF, como si arrancara en el folio `start_number`.
@@ -1054,17 +1088,41 @@ pub fn render_chapter_pdf(
     opening: &OpeningConfig,
     inserts: &[InsertInput],
     start_number: i32,
+    start_physical: i32,
 ) -> Result<Vec<u8>, String> {
     let cfg = flow_cfg(opts, page);
     let chapters = std::slice::from_ref(chapter);
     let (preps, chapflows, body_top, body_bottom) = prepare_chapters(ts, page, chapters, folio, opening);
-    let mut resolved = resolve_inserts(page, inserts, start_number);
+    let mut resolved = resolve_inserts(page, inserts, start_physical);
     let pages = {
         let geom = geom_of(&resolved);
-        ts.flow_document(page, &geom, cfg, body_top, body_bottom, &chapflows, &[], &opts.scene_break, folio.chapter_start_recto, start_number)
+        // Paridad/blank-recto desde el nº FÍSICO; folio mostrado desde `start_number`.
+        ts.flow_document(page, &geom, cfg, body_top, body_bottom, &chapflows, &[], &opts.scene_break, folio.chapter_start_recto, start_physical)
     };
     layout_captions(ts, page, inserts, &mut resolved);
-    pdfize_pages(ts, page, chapters, folio, opening, &[], &[], &preps, &resolved, &pages, start_number, &[])
+    pdfize_pages(ts, page, chapters, folio, opening, &[], &[], &preps, &resolved, &pages, start_number, start_physical, &[])
+}
+
+/// Renderiza UNA página especial (front/back matter) a su propio PDF de 1 hoja, como
+/// si fuera la hoja física `start_physical` (paridad → área imprimible espejada) y con
+/// el folio mostrado `start_number` (romano/árabigo según `sp.page.folio`). Base del
+/// render incremental de specials: PlumAI obtiene ambos números de `paginate`.
+///
+/// LIMITACIÓN: no inserta el blank de `force_recto` (el camino incremental lo desactiva;
+/// el blank, de existir, vendría como su propio span). El whole-doc (`render_document`)
+/// sí lo soporta.
+pub fn render_special_pdf(
+    ts: &mut Typesetter,
+    page: &PageConfig,
+    sp: &SpecialInput,
+    start_number: i32,
+    start_physical: i32,
+) -> Result<Vec<u8>, String> {
+    let recto = folio::number_is_recto(start_physical);
+    let img = sp.image.as_ref().map(|im| ImageData { rgba: im.rgba, w: im.w, h: im.h });
+    let ops = special_to_ops(ts, page, &sp.page, img, start_number, recto, true);
+    let catalog = ts.catalog().clone();
+    crate::pdf::build_pdf(page.width, page.height, vec![ops], &catalog)
 }
 
 /// Núcleo de dibujo PDF compartido por libro-entero y por-capítulo: convierte páginas
@@ -1083,6 +1141,7 @@ fn pdfize_pages(
     resolved: &[Resolved],
     pages: &[PageLayout],
     number_start: i32,
+    physical_start: i32,
     page_overrides: &[PageOverride],
 ) -> Result<Vec<u8>, String> {
     let no_folio: std::collections::HashSet<usize> =
@@ -1094,8 +1153,9 @@ fn pdfize_pages(
 
     for (idx, pl) in pages.iter().enumerate() {
         let physical = idx + 1;
-        // Paridad de ESTA hoja física → área imprimible espejada en verso.
-        let recto = folio::number_is_recto(idx as i32 + number_start);
+        // Paridad de ESTA hoja física → área imprimible espejada en verso. Usa el
+        // número físico (no el mostrado) para que la numeración dual no la altere.
+        let recto = folio::number_is_recto(idx as i32 + physical_start);
         // Página especial (front/back matter): se dibuja aparte (sin flujo de cuerpo).
         if let Some(si) = pl.special {
             let si_in = &specials[si];
@@ -1176,21 +1236,43 @@ pub fn paginate(
     chapters: &[Chapter],
     folio: &FolioConfig,
     opening: &OpeningConfig,
+    specials: &[SpecialInput],
     inserts: &[InsertInput],
 ) -> Vec<ChapterSpan> {
     let cfg = flow_cfg(opts, page);
+    let sp_pages: Vec<SpecialPage> = specials.iter().map(|s| s.page.clone()).collect();
     let (_preps, chapflows, body_top, body_bottom) = prepare_chapters(ts, page, chapters, folio, opening);
     let resolved = resolve_inserts(page, inserts, folio.number_start);
     let geom = geom_of(&resolved);
-    let pages = ts.flow_document(page, &geom, cfg, body_top, body_bottom, &chapflows, &[], &opts.scene_break, folio.chapter_start_recto, folio.number_start);
+    let pages = ts.flow_document(page, &geom, cfg, body_top, body_bottom, &chapflows, &sp_pages, &opts.scene_break, folio.chapter_start_recto, folio.number_start);
 
-    // Tally de páginas por chapter_index, en orden de aparición.
+    // Numeración dual: romanos en front matter, árabigos en cuerpo (idéntico al
+    // render). La paridad usa el número FÍSICO, no el mostrado.
+    let nums = display_numbers(&pages, folio.number_start);
+
+    // Tally por UNIDAD de render: cada página especial es su propio span (la rinde
+    // `render_special_pdf`); las hojas de un capítulo (incl. su blank de recto) se
+    // agrupan por `chapter_index` (las rinde `render_chapter_pdf`).
     let mut spans: Vec<ChapterSpan> = Vec::new();
     for (idx, pl) in pages.iter().enumerate() {
-        let number = idx as i32 + folio.number_start;
-        match spans.last_mut() {
-            Some(s) if s.chapter_index == pl.chapter_index => s.page_count += 1,
-            _ => spans.push(ChapterSpan { chapter_index: pl.chapter_index, start_number: number, page_count: 1 }),
+        let physical = idx as i32 + folio.number_start;
+        let merge = match spans.last() {
+            Some(s) => {
+                s.special == pl.special && (pl.special.is_some() || s.chapter_index == pl.chapter_index)
+            }
+            None => false,
+        };
+        // Dos specials distintas nunca se fusionan (cada una es 1 página).
+        if merge && pl.special.is_none() {
+            spans.last_mut().unwrap().page_count += 1;
+        } else {
+            spans.push(ChapterSpan {
+                chapter_index: pl.chapter_index,
+                start_number: nums[idx],
+                start_physical: physical,
+                page_count: 1,
+                special: pl.special,
+            });
         }
     }
     spans

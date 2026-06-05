@@ -4,7 +4,11 @@
 use paged_rs::folio::{BandConfig, Chapter, FieldKind, FolioConfig};
 use paged_rs::layout::{Margins, PageConfig};
 use paged_rs::opening::{CapAlign, CapitalConfig, OpeningConfig, ScapsScope};
-use paged_rs::render::{paginate, render_chapter, render_document, RenderOpts};
+use paged_rs::layout::ObjectFit;
+use paged_rs::render::{
+    paginate, render_chapter, render_document, render_special_pdf, RenderOpts, SpecialInput,
+};
+use paged_rs::special::{FolioMode, SpecialKind, SpecialPage, VBlock};
 
 const BODY: &str = "La paginación tipográfica del otorrinolaringólogo exige una justificación \
 impecable: el electroencefalografista anticonstitucionalmente meticuloso comprueba que el \
@@ -50,7 +54,7 @@ fn paginate_offsets_match_render() {
     let chs = chapters(3);
     let mut ts = paged_rs::engine::Typesetter::new(p.font_size, p.line_height);
 
-    let spans = paginate(&mut ts, &p, &opts(), &chs, &folio(false), &opening_off(), &[]);
+    let spans = paginate(&mut ts, &p, &opts(), &chs, &folio(false), &opening_off(), &[], &[]);
     let full = render_document(&mut ts, &p, &opts(), &chs, &folio(false), &opening_off(), &[], &[], &[], &[]).unwrap();
 
     // Total de páginas coincide.
@@ -76,7 +80,7 @@ fn render_chapter_equals_full_slice() {
     let mut ts = paged_rs::engine::Typesetter::new(p.font_size, p.line_height);
 
     let full = render_document(&mut ts, &p, &opts(), &chs, &folio(false), &opening_off(), &[], &[], &[], &[]).unwrap();
-    let spans = paginate(&mut ts, &p, &opts(), &chs, &folio(false), &opening_off(), &[]);
+    let spans = paginate(&mut ts, &p, &opts(), &chs, &folio(false), &opening_off(), &[], &[]);
 
     for (k, s) in spans.iter().enumerate() {
         let chap_pages = render_chapter(&mut ts, &p, &opts(), &chs[k], &folio(false), &opening_off(), &[], s.start_number).unwrap();
@@ -101,6 +105,58 @@ fn render_chapter_parity_mirror() {
     let verso_pages = render_chapter(&mut ts, &p, &opts(), ch, &folio(false), &opening_off(), &[], 2).unwrap(); // par
     // Mismo contenido, distinto offset → el PNG difiere (el bloque se espeja).
     assert_ne!(recto_pages[0].png, verso_pages[0].png, "recto y verso deben maquetar distinto (espejo)");
+}
+
+fn special(kind: SpecialKind, before: usize) -> SpecialPage {
+    SpecialPage {
+        kind,
+        before_chapter: before,
+        elements: vec![],
+        block: VBlock::Center,
+        folio: FolioMode::Roman,
+        force_recto: false,
+        image_src: String::new(),
+        image_fit: ObjectFit::Cover,
+        image_bleed: false,
+    }
+}
+
+#[test]
+fn paginate_specials_dual_numbering_and_render() {
+    // 2 specials de front matter (cover+title) + 3 capítulos. Verifica que:
+    //  - el total de hojas (paginate) == render_document con los mismos specials;
+    //  - los spans de specials salen con su índice y arrancan físicos 1 y 2;
+    //  - el 1er capítulo arranca en ÁRABIGO 1 (numeración dual) aunque su hoja
+    //    física sea la 3 (tras las 2 de front matter) → folio físico 3.
+    let p = page(Margins::default());
+    let chs = chapters(3);
+    let specials = [special(SpecialKind::Cover, 0), special(SpecialKind::Title, 0)];
+    let sp_in: Vec<SpecialInput> = specials.iter().map(|s| SpecialInput { page: s.clone(), image: None }).collect();
+    let mut ts = paged_rs::engine::Typesetter::new(p.font_size, p.line_height);
+
+    let spans = paginate(&mut ts, &p, &opts(), &chs, &folio(false), &opening_off(), &sp_in, &[]);
+    let full = render_document(&mut ts, &p, &opts(), &chs, &folio(false), &opening_off(), &sp_in, &[], &[], &[]).unwrap();
+
+    let span_total: usize = spans.iter().map(|s| s.page_count).sum();
+    assert_eq!(span_total, full.len(), "paginate (con specials) y render coinciden en total");
+
+    // Primeros dos spans = specials, 1 hoja c/u, físicos 1 y 2 (romanos i, ii).
+    assert_eq!(spans[0].special, Some(0));
+    assert_eq!(spans[0].page_count, 1);
+    assert_eq!(spans[0].start_physical, 1);
+    assert_eq!(spans[0].start_number, 1, "romano i");
+    assert_eq!(spans[1].special, Some(1));
+    assert_eq!(spans[1].start_physical, 2);
+
+    // Primer capítulo: span no-especial, físico 3 pero ÁRABIGO 1 (numeración dual).
+    let ch0 = spans.iter().find(|s| s.special.is_none()).expect("hay capítulo");
+    assert_eq!(ch0.chapter_index, 0);
+    assert_eq!(ch0.start_physical, 3, "tras las 2 hojas de front matter");
+    assert_eq!(ch0.start_number, 1, "el cuerpo reinicia en árabigo 1");
+
+    // render_special_pdf produce un PDF real (1 hoja).
+    let pdf = render_special_pdf(&mut ts, &p, &sp_in[0], spans[0].start_number, spans[0].start_physical).unwrap();
+    assert!(pdf.len() > 100 && &pdf[..5] == b"%PDF-", "render_special_pdf debe dar un PDF");
 }
 
 #[test]

@@ -25,7 +25,7 @@ fn main() {
     let chapters: Vec<Chapter> = (0..8).map(|i| Chapter { title: format!("Capítulo {}", i + 1), text: body.clone(), lang: "es".into(), runs: vec![] }).collect();
 
     // 1) Offsets por capítulo (barato, solo layout).
-    let spans = paginate(&mut ts, &page, &opts, &chapters, &folio, &opening, &[]);
+    let spans = paginate(&mut ts, &page, &opts, &chapters, &folio, &opening, &[], &[]);
     let total: usize = spans.iter().map(|s| s.page_count).sum();
     println!("=== RENDER POR CAPÍTULO ===");
     println!("libro: {} capítulos, {} hojas\n", spans.len(), total);
@@ -40,7 +40,7 @@ fn main() {
     let mut ms_each = Vec::new();
     for (i, s) in spans.iter().enumerate() {
         let t = Instant::now();
-        let pdf = render_chapter_pdf(&mut ts, &page, &opts, &chapters[i], &folio, &opening, &[], s.start_number).unwrap();
+        let pdf = render_chapter_pdf(&mut ts, &page, &opts, &chapters[i], &folio, &opening, &[], s.start_number, s.start_physical).unwrap();
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         ms_each.push(ms);
         std::fs::write(format!("/tmp/chap_{}.pdf", i + 1), &pdf).unwrap();
@@ -49,7 +49,7 @@ fn main() {
 
     // 4) Simula una edición: re-render SOLO del capítulo 3.
     let t = Instant::now();
-    let _ = render_chapter_pdf(&mut ts, &page, &opts, &chapters[2], &folio, &opening, &[], spans[2].start_number).unwrap();
+    let _ = render_chapter_pdf(&mut ts, &page, &opts, &chapters[2], &folio, &opening, &[], spans[2].start_number, spans[2].start_physical).unwrap();
     let ms_edit = t.elapsed().as_secs_f64() * 1000.0;
 
     let avg = ms_each.iter().sum::<f64>() / ms_each.len() as f64;

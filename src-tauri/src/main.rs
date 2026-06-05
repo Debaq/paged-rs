@@ -463,7 +463,7 @@ fn render_pdf(state: State<AppState>, req: RenderReq) -> Result<PdfResponse, Str
     let bytes = render::render_document_pdf(&mut ts, &req.page, &opts, &req.chapters, &req.folio, &req.opening, &special_inputs, &insert_inputs, &overrides, &running_inputs)?;
 
     // Cuenta de hojas barata (mismo layout) para que el frontend dimensione el visor.
-    let pages = render::paginate(&mut ts, &req.page, &opts, &req.chapters, &req.folio, &req.opening, &insert_inputs)
+    let pages = render::paginate(&mut ts, &req.page, &opts, &req.chapters, &req.folio, &req.opening, &special_inputs, &insert_inputs)
         .iter()
         .map(|s| s.page_count)
         .sum();
@@ -495,8 +495,9 @@ fn paginate_doc(state: State<AppState>, req: RenderReq) -> Result<Vec<SpanDto>, 
     let items = normalize_items(&req, false);
     ensure_cache(&mut cache, &items, preview)?;
     let insert_inputs = build_inputs(&items, &cache, preview);
+    let special_inputs = build_special_inputs(&req.specials, &cache, preview);
     let opts = RenderOpts { justify: req.justify, hyphenate: req.hyphenate, widows: req.widows, debug: req.debug, paragraph_indent: req.paragraph_indent, para_spacing_em: req.para_spacing_em, smart_quotes: req.smart_quotes, scene_break: req.scene_break.clone() };
-    let spans = render::paginate(&mut ts, &req.page, &opts, &req.chapters, &req.folio, &req.opening, &insert_inputs)
+    let spans = render::paginate(&mut ts, &req.page, &opts, &req.chapters, &req.folio, &req.opening, &special_inputs, &insert_inputs)
         .into_iter()
         .map(|s| SpanDto { chapter_index: s.chapter_index, start_number: s.start_number, page_count: s.page_count })
         .collect();
@@ -517,7 +518,8 @@ fn render_chapter(state: State<AppState>, req: RenderReq, start_number: i32) -> 
     let opts = RenderOpts { justify: req.justify, hyphenate: req.hyphenate, widows: req.widows, debug: req.debug, paragraph_indent: req.paragraph_indent, para_spacing_em: req.para_spacing_em, smart_quotes: req.smart_quotes, scene_break: req.scene_break.clone() };
 
     let chapter = req.chapters.first().ok_or("render_chapter: req.chapters vacío")?;
-    let bytes = render::render_chapter_pdf(&mut ts, &req.page, &opts, chapter, &req.folio, &req.opening, &insert_inputs, start_number)?;
+    // Demo: sin numeración dual, físico == mostrado.
+    let bytes = render::render_chapter_pdf(&mut ts, &req.page, &opts, chapter, &req.folio, &req.opening, &insert_inputs, start_number, start_number)?;
 
     let b64 = base64::engine::general_purpose::STANDARD;
     Ok(PdfResponse {
