@@ -44,7 +44,7 @@ fn spec(mode: ImageMode, pos: u8, w: f32, h: f32, frame: FrameStyle) -> ImageSpe
     let mut fr = no_frame();
     fr.style = frame;
     fr.offset = 8.0;
-    ImageSpec { mode, position: pos, w, h, pad_x: 0.0, pad_y: 0.0, gutter: Gutter::uniform(12.0), frame: fr, caption_side: CaptionSide::None, object_fit: ObjectFit::Fill }
+    ImageSpec { mode, position: pos, w, h, pad_x: 0.0, pad_y: 0.0, gutter: Gutter::uniform(12.0), frame: fr, caption_side: CaptionSide::None, object_fit: ObjectFit::Fill, stack_dir: Default::default(), stack_gap: 16.0 }
 }
 fn decode(name: &str) -> (u32, u32, Vec<u8>) {
     let path = format!("{}/../{}", env!("CARGO_MANIFEST_DIR"), name);

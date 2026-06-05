@@ -4,11 +4,27 @@ version = "0.1.0"
 edition = "2021"
 description = "Spike: paginado de texto con imagen anclada y flujo alrededor del hueco"
 
+[lib]
+name = "paged_rs"
+path = "src/lib.rs"
+
+[[bin]]
+name = "paged-rs"
+path = "src/main.rs"
+# El binario es el spike Tauri: solo se construye con la feature `app`.
+# Como dependencia (lib), cargo nunca compila este target ni arrastra tauri.
+required-features = ["app"]
+
+[features]
+default = []
+# Activa el binario Tauri y su stack GUI. No la enciendas para usar paged-rs como lib.
+app = ["dep:tauri"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = [], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 cosmic-text = "0.12"

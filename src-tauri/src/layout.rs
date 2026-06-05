@@ -385,6 +385,22 @@ pub enum ObjectFit {
     Cover,
 }
 
+/// Dirección de apilado de un GRUPO de insertos (mismos `page`+`position`). El grupo
+/// toma la dirección/gap de su PRIMER miembro (orden del array).
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum StackDir {
+    /// Uno debajo de otro (caso estándar en libros).
+    #[default]
+    Vertical,
+    /// Uno al lado de otro.
+    Horizontal,
+}
+
+fn default_stack_gap() -> f32 {
+    16.0
+}
+
 /// Especificación de imagen que llega del frontend.
 #[derive(Clone, Copy, Debug, Deserialize)]
 pub struct ImageSpec {
@@ -402,6 +418,12 @@ pub struct ImageSpec {
     /// Cómo escala la imagen dentro de su caja. Default `Fill` (= histórico).
     #[serde(default)]
     pub object_fit: ObjectFit,
+    /// Dirección de apilado cuando varios insertos comparten `page`+`position`.
+    #[serde(default)]
+    pub stack_dir: StackDir,
+    /// Separación (px) entre imágenes apiladas del mismo grupo. Default 16.
+    #[serde(default = "default_stack_gap")]
+    pub stack_gap: f32,
 }
 
 /// Resultado geométrico. El motor solo consume `exclusion`. Capas de adentro afuera:
@@ -436,7 +458,6 @@ pub fn place_image(page: &PageConfig, spec: &ImageSpec, recto: bool) -> ImagePla
     let offset = if no_frame { 0.0 } else { spec.frame.offset };
     let footprint = spec.frame.footprint();
     let fe = if no_frame { 0.0 } else { offset + footprint }; // extensión del marco hacia afuera
-    let g = spec.gutter;
 
     match spec.mode {
         ImageMode::FullPage | ImageMode::PageBleed => {
@@ -483,14 +504,112 @@ pub fn place_image(page: &PageConfig, spec: &ImageSpec, recto: bool) -> ImagePla
             let oh = spec.h + 2.0 * fe;
             let outer = image_rect(page, spec.mode, spec.position, ow, oh, spec.pad_x, spec.pad_y, recto);
             let base_outer = image_rect(page, spec.mode, spec.position, ow, oh, 0.0, 0.0, recto);
-            let visual = inflate_uniform(&outer, -fe);
-            let base = inflate_uniform(&base_outer, -fe);
-            let frame_rect = inflate_uniform(&visual, offset);
-            // Exclusión = bloque exterior + swap por eje.
-            let exclusion = inflate_sides(&outer, g.left, g.right, g.top, g.bottom);
-            ImagePlacement { visual, frame_rect, exclusion, base, caption: None, frame: spec.frame }
+            box_from_outer(spec, outer, base_outer)
         }
     }
+}
+
+/// Extensión del marco hacia afuera (offset + footprint) de un inserto box-like.
+fn frame_ext(spec: &ImageSpec) -> f32 {
+    if spec.frame.style == FrameStyle::None {
+        0.0
+    } else {
+        spec.frame.offset + spec.frame.footprint()
+    }
+}
+
+/// Deriva la geometría completa (visual/marco/exclusión) de un inserto box-like a partir
+/// de su rect EXTERIOR ya anclado (imagen + offset + marco) y del exterior sin pad
+/// (`base_outer`, solo para el overlay de debug). Compartido por `place_image` (un solo
+/// inserto) y `place_stack` (varios apilados).
+fn box_from_outer(spec: &ImageSpec, outer: Rectf, base_outer: Rectf) -> ImagePlacement {
+    let no_frame = spec.frame.style == FrameStyle::None;
+    let offset = if no_frame { 0.0 } else { spec.frame.offset };
+    let fe = frame_ext(spec);
+    let g = spec.gutter;
+    let visual = inflate_uniform(&outer, -fe);
+    let base = inflate_uniform(&base_outer, -fe);
+    let frame_rect = inflate_uniform(&visual, offset);
+    let exclusion = inflate_sides(&outer, g.left, g.right, g.top, g.bottom);
+    ImagePlacement { visual, frame_rect, exclusion, base, caption: None, frame: spec.frame }
+}
+
+/// ¿El modo es box-like (anclado por (w,h) en una caja) y por tanto apilable?
+pub fn is_stackable(mode: ImageMode) -> bool {
+    matches!(mode, ImageMode::Box | ImageMode::Bleed)
+}
+
+/// Coloca un GRUPO de insertos box-like que comparten `page`+`position`, repartiéndolos
+/// como un bloque (vertical u horizontal) con `stack_gap` entre cada uno, sin solaparse.
+/// El bloque entero se ancla por `position` (igual que un inserto suelto); dentro del
+/// bloque, el eje cruzado se alinea por la columna/fila de `position`. Dirección y gap
+/// salen del PRIMER miembro. Devuelve un placement por spec, en el mismo orden.
+pub fn place_stack(page: &PageConfig, specs: &[ImageSpec], recto: bool) -> Vec<ImagePlacement> {
+    if specs.len() <= 1 {
+        return specs.iter().map(|s| place_image(page, s, recto)).collect();
+    }
+    let first = &specs[0];
+    let dir = first.stack_dir;
+    let gap = first.stack_gap.max(0.0);
+    let pos = first.position.clamp(1, 9);
+    let col = (pos - 1) % 3;
+    let row = (pos - 1) / 3;
+    let n = specs.len() as f32;
+
+    // Rect exterior (imagen + marco) de cada miembro.
+    let outers: Vec<(f32, f32)> = specs
+        .iter()
+        .map(|s| {
+            let fe = frame_ext(s);
+            (s.w + 2.0 * fe, s.h + 2.0 * fe)
+        })
+        .collect();
+
+    let max_w = outers.iter().map(|o| o.0).fold(0.0_f32, f32::max);
+    let max_h = outers.iter().map(|o| o.1).fold(0.0_f32, f32::max);
+    let sum_w = outers.iter().map(|o| o.0).sum::<f32>();
+    let sum_h = outers.iter().map(|o| o.1).sum::<f32>();
+    let (bw, bh) = match dir {
+        StackDir::Vertical => (max_w, sum_h + gap * (n - 1.0)),
+        StackDir::Horizontal => (sum_w + gap * (n - 1.0), max_h),
+    };
+
+    // Caja de anclaje del bloque: imprimible (Box) o física (Bleed).
+    let (left, right, top, bottom) = match first.mode {
+        ImageMode::Bleed => (0.0, page.width, 0.0, page.height),
+        _ => (page.body_left(recto), page.body_right(recto), page.printable_top(), page.printable_bottom()),
+    };
+    let block = anchor_in_box(left, right, top, bottom, pos, bw, bh, first.pad_x, first.pad_y);
+
+    let mut out = Vec::with_capacity(specs.len());
+    let mut cx = block.x;
+    let mut cy = block.y;
+    for (s, &(ow, oh)) in specs.iter().zip(&outers) {
+        let outer = match dir {
+            StackDir::Vertical => {
+                let x = match col {
+                    0 => block.x,
+                    1 => block.x + (bw - ow) / 2.0,
+                    _ => block.x + bw - ow,
+                };
+                let r = Rectf { x, y: cy, w: ow, h: oh };
+                cy += oh + gap;
+                r
+            }
+            StackDir::Horizontal => {
+                let y = match row {
+                    0 => block.y,
+                    1 => block.y + (bh - oh) / 2.0,
+                    _ => block.y + bh - oh,
+                };
+                let r = Rectf { x: cx, y, w: ow, h: oh };
+                cx += ow + gap;
+                r
+            }
+        };
+        out.push(box_from_outer(s, outer, outer));
+    }
+    out
 }
 
 /// Un tramo horizontal disponible para escribir, en una banda dada.

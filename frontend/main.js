@@ -40,6 +40,7 @@ const INSERT_DEFAULTS = {
   frame: { style: "none", offset: 8, thin: 1.5, thick: 4, sep: 3, thick_outside: true, bracket_len: 42, color: "#23232a" },
   caption_side: "none", caption_text: "Figura — pie de imagen.",
   split_columns: false,
+  stack_dir: "vertical", stack_gap: 16,
   silhouette: { enabled: false, src: "e785d71c-6a99-4dad-8819-03be096f8ab7.png", threshold: 128, mode: "a", epsilon: 2, infiltrate: false, block: "auto" },
 };
 function newInsert(page, mode, pos, w, h) {
@@ -49,6 +50,7 @@ function newInsert(page, mode, pos, w, h) {
     frame: { ...INSERT_DEFAULTS.frame },
     caption_side: INSERT_DEFAULTS.caption_side, caption_text: INSERT_DEFAULTS.caption_text,
     split_columns: INSERT_DEFAULTS.split_columns,
+    stack_dir: INSERT_DEFAULTS.stack_dir, stack_gap: INSERT_DEFAULTS.stack_gap,
     silhouette: { ...INSERT_DEFAULTS.silhouette },
   };
 }
@@ -162,6 +164,7 @@ function syncControls() {
   $("caption_text").value = c.caption_text;
   $("sil_src").value = c.silhouette.src; $("sil_threshold").value = c.silhouette.threshold;
   $("sil_eps").value = c.silhouette.epsilon; $("sil_block").value = c.silhouette.block;
+  $("stack_gap").value = c.stack_gap;
   buildInsertList();
 }
 
@@ -192,6 +195,7 @@ function markActive() {
     ["button[data-sil]", () => cur().silhouette.enabled, (b) => b.dataset.sil === "true"],
     ["button[data-infil]", () => cur().silhouette.infiltrate, (b) => b.dataset.infil === "true"],
     ["button[data-silmode]", () => cur().silhouette.mode, (b) => b.dataset.silmode],
+    ["button[data-stackdir]", () => cur().stack_dir, (b) => b.dataset.stackdir],
   ];
   for (const [q, get, val] of sel) {
     const g = get();
@@ -213,6 +217,7 @@ function specOf(c) {
     gutter: { left: c.swap_x, right: c.swap_x, top: c.swap_y, bottom: c.swap_y },
     frame: { style: c.frame.style, offset: c.frame.offset, thin: c.frame.thin, thick: c.frame.thick, sep: c.frame.sep, thick_outside: c.frame.thick_outside, bracket_len: c.frame.bracket_len, color: hexToRgb(c.frame.color) },
     caption_side: c.caption_side,
+    stack_dir: c.stack_dir, stack_gap: c.stack_gap,
   };
 }
 function insertReq(c) {
@@ -550,6 +555,7 @@ bindButtons("button[data-cap]", (b) => (cur().caption_side = b.dataset.cap));
 bindButtons("button[data-sil]", (b) => (cur().silhouette.enabled = b.dataset.sil === "true"));
 bindButtons("button[data-infil]", (b) => (cur().silhouette.infiltrate = b.dataset.infil === "true"));
 bindButtons("button[data-silmode]", (b) => (cur().silhouette.mode = b.dataset.silmode));
+bindButtons("button[data-stackdir]", (b) => (cur().stack_dir = b.dataset.stackdir));
 // documento
 bindButtons("button[data-just]", (b) => (state.justify = b.dataset.just === "true"));
 bindButtons("button[data-hyph]", (b) => (state.hyphenate = b.dataset.hyph === "true"));
@@ -598,6 +604,7 @@ function setSwap(axis, v) {
   if (cur().swap_lock) { const o = axis === "swap_x" ? "swap_y" : "swap_x"; cur()[o] = v; $(o).value = v; }
   scheduleRender();
 }
+$("stack_gap").addEventListener("input", (e) => { cur().stack_gap = parseFloat(e.target.value) || 0; scheduleRender(); });
 $("swap_x").addEventListener("input", (e) => setSwap("swap_x", parseFloat(e.target.value) || 0));
 $("swap_y").addEventListener("input", (e) => setSwap("swap_y", parseFloat(e.target.value) || 0));
 $("swap_lock").addEventListener("click", () => {

@@ -98,9 +98,9 @@ fn main() {
     let (psw, psh, demo_prev) = downscale(sw, sh, &demo, 1000);
 
     let mut frame = FrameSpec { style: FrameStyle::Scotch, offset: 8.0, thin: 1.5, thick: 4.0, sep: 3.0, thick_outside: true, bracket_len: 40.0, color: [35, 35, 42] };
-    let foto_spec = ImageSpec { mode: ImageMode::Box, position: 5, w: 260.0, h: 200.0, pad_x: 0.0, pad_y: 0.0, gutter: Gutter::uniform(14.0), frame, caption_side: CaptionSide::Bottom, object_fit: ObjectFit::Cover };
+    let foto_spec = ImageSpec { mode: ImageMode::Box, position: 5, w: 260.0, h: 200.0, pad_x: 0.0, pad_y: 0.0, gutter: Gutter::uniform(14.0), frame, caption_side: CaptionSide::Bottom, object_fit: ObjectFit::Cover, stack_dir: Default::default(), stack_gap: 16.0 };
     frame.style = FrameStyle::None;
-    let sil_spec = ImageSpec { mode: ImageMode::Box, position: 6, w: 240.0, h: 240.0 * sh as f32 / sw as f32, pad_x: 0.0, pad_y: 0.0, gutter: Gutter::uniform(12.0), frame, caption_side: CaptionSide::None, object_fit: ObjectFit::Fill };
+    let sil_spec = ImageSpec { mode: ImageMode::Box, position: 6, w: 240.0, h: 240.0 * sh as f32 / sw as f32, pad_x: 0.0, pad_y: 0.0, gutter: Gutter::uniform(12.0), frame, caption_side: CaptionSide::None, object_fit: ObjectFit::Fill, stack_dir: Default::default(), stack_gap: 16.0 };
 
     // Insertos: foto en hoja 4 (cap.2), silueta en hoja 8 (aprox cap.3). Páginas físicas.
     fn mk<'a>(foto: (&'a [u8], u32, u32), demo: (&'a [u8], u32, u32), foto_spec: ImageSpec, sil_spec: ImageSpec) -> Vec<InsertInput<'a>> {

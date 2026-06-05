@@ -19,7 +19,7 @@ fn main() {
     let chapters = vec![Chapter { title: "Uno".into(), text, lang: "es".into(), runs: vec![] }];
 
     let mut fr = FrameSpec { style: FrameStyle::Scotch, offset: 8.0, thin: 1.5, thick: 4.0, sep: 3.0, thick_outside: true, bracket_len: 40.0, color: [35, 35, 42] };
-    let spec = ImageSpec { mode: ImageMode::Box, position: 5, w: 240.0, h: 180.0, pad_x: 0.0, pad_y: 0.0, gutter: Gutter::uniform(14.0), frame: fr, caption_side: CaptionSide::None, object_fit: ObjectFit::Fill };
+    let spec = ImageSpec { mode: ImageMode::Box, position: 5, w: 240.0, h: 180.0, pad_x: 0.0, pad_y: 0.0, gutter: Gutter::uniform(14.0), frame: fr, caption_side: CaptionSide::None, object_fit: ObjectFit::Fill, stack_dir: Default::default(), stack_gap: 16.0 };
     fr.style = FrameStyle::None;
     let inserts = vec![InsertInput { page: 2, spec, caption: String::new(), columns: false, image: None, sil: None }];
 

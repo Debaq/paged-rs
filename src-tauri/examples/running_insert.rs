@@ -42,6 +42,7 @@ fn main() {
         gutter: Gutter::uniform(0.0),
         frame: FrameSpec { style: FrameStyle::None, offset: 0.0, thin: 1.5, thick: 4.0, sep: 3.0, thick_outside: true, bracket_len: 40.0, color: [0, 0, 0] },
         caption_side: CaptionSide::None, object_fit: ObjectFit::Contain,
+        stack_dir: Default::default(), stack_gap: 16.0,
     };
     let running = vec![RunningInput {
         cfg: RunningInsert { spec, image_src: String::new(), scope: RunScope::Book, skip_chapter_start: false },

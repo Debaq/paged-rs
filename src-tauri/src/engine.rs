@@ -432,9 +432,10 @@ pub struct Typesetter {
     swash: SwashCache,
     scratch: Buffer,
     space_w: f32,
-    /// Caché de medición por (rol de face, texto). underline/strike no entran (no
-    /// cambian ancho); el rol colapsa bold/italic.
-    measure_cache: HashMap<(usize, String), f32>,
+    /// Caché de medición anidada por rol de face → texto. underline/strike no entran (no
+    /// cambian ancho); el rol colapsa bold/italic. Anidado para mirar con `&str` (sin
+    /// alocar un String en cada acierto).
+    measure_cache: HashMap<usize, HashMap<String, f32>>,
     /// Familia tipográfica (las 4 faces la comparten, name ID 16).
     family: String,
     /// weight+style por rol [regular, bold, italic, bold-italic].
@@ -552,12 +553,12 @@ impl Typesetter {
     }
 
     fn measure(&mut self, word: &str, style: RunStyle) -> f32 {
-        let key = (style.face_index(), word.to_string());
-        if let Some(w) = self.measure_cache.get(&key) {
+        let fi = style.face_index();
+        if let Some(w) = self.measure_cache.get(&fi).and_then(|m| m.get(word)) {
             return *w;
         }
         let w = self.raw_measure(word, style);
-        self.measure_cache.insert(key, w);
+        self.measure_cache.entry(fi).or_default().insert(word.to_string(), w);
         w
     }
 
@@ -763,6 +764,11 @@ impl Typesetter {
 
             let mut cur = Cur { para: 0, word: 0, off: 0 };
             let mut consec = 0usize;
+            // Composición de la hoja siguiente que dejó listo el lookakead de viudas de la
+            // hoja previa. Clave: (cursor de inicio, racha de guiones). Si la próxima hoja
+            // arranca exactamente ahí (no hubo desplazamiento por viuda/huérfana), se reusa
+            // en vez de recomponer (evita el ~2× de paginación).
+            let mut pending_lookahead: Option<(Cur, usize, Vec<LineInfo>, Cur, usize)> = None;
             let mut first_of_chapter = true;
 
             loop {
@@ -801,8 +807,16 @@ impl Typesetter {
                     }
                 }
                 let holes = HoleSource { rects, silhouettes: sils };
-                let (lines, end_cur, end_consec) =
-                    self.fill_page(page, &holes, &paras, cur, cfg, hyph, body_top_pg, body_bottom, consec, scaps, split, recto, scene);
+                // Reusar el lookahead de la hoja previa si esta hoja arranca en el mismo
+                // punto. Los huecos/paridad/columnas de la hoja siguiente se recomputan
+                // idénticos por construcción (esta hoja nunca es la 1ª del capítulo).
+                let reuse = pending_lookahead
+                    .take()
+                    .filter(|(scur, sconsec, ..)| *scur == cur && *sconsec == consec);
+                let (lines, end_cur, end_consec) = match reuse {
+                    Some((_, _, l, ec, ecc)) => (l, ec, ecc),
+                    None => self.fill_page(page, &holes, &paras, cur, cfg, hyph, body_top_pg, body_bottom, consec, scaps, split, recto, scene),
+                };
 
                 // Huecos de la hoja siguiente (para el lookahead de viudas/huérfanas).
                 let np = physical + 1;
@@ -818,7 +832,9 @@ impl Typesetter {
                 let next_split = inserts.iter().any(|i| i.page == np && i.columns);
                 // Paridad de la hoja SIGUIENTE para el lookahead de viudas/huérfanas.
                 let next_recto = crate::folio::page_is_recto(np - 1, number_start);
-                let keep = self.decide_keep(&lines, &paras, cfg, hyph, &next_holes, page, body_top, body_bottom, end_consec, end_cur, next_split, next_recto, scene);
+                let (keep, lookahead) = self.decide_keep(&lines, &paras, cfg, hyph, &next_holes, page, body_top, body_bottom, end_consec, end_cur, next_split, next_recto, scene);
+                // El lookahead se compuso desde (end_cur, end_consec): clave para reusarlo.
+                pending_lookahead = lookahead.map(|(l, ec, ecc)| (end_cur, end_consec, l, ec, ecc));
 
                 let kept = &lines[..keep];
                 let mut placements = Vec::new();
@@ -1228,10 +1244,13 @@ impl Typesetter {
         next_split: bool,
         next_recto: bool,
         scene: &SceneBreakConfig,
-    ) -> usize {
+    ) -> (usize, Option<(Vec<LineInfo>, Cur, usize)>) {
+        // Si el lookahead llega a componer la hoja siguiente, lo devolvemos para que el
+        // bucle principal lo reutilice como composición real de esa hoja (evita el ~2×).
+        let mut lookahead: Option<(Vec<LineInfo>, Cur, usize)> = None;
         let mut keep = lines.len();
         if keep <= 1 {
-            return keep;
+            return (keep, lookahead);
         }
         let last = &lines[keep - 1];
         let para_spans = !last.is_para_last; // el párrafo continúa en la hoja siguiente
@@ -1251,7 +1270,7 @@ impl Typesetter {
                 keep -= 1;
             } else {
                 // Lookahead: ¿cuántas líneas de bpara abren la hoja siguiente?
-                let (next_lines, _, _) = self.fill_page(
+                let (next_lines, next_end_cur, next_end_consec) = self.fill_page(
                     page, next_holes, paras, end_cur, cfg, hyph, body_top, body_bottom, end_consec, None, next_split, next_recto, scene,
                 );
                 let mut b = 0usize;
@@ -1266,6 +1285,7 @@ impl Typesetter {
                     // Viuda: la hoja siguiente abriría con la última línea sola => baja una.
                     keep -= 1;
                 }
+                lookahead = Some((next_lines, next_end_cur, next_end_consec));
             }
         }
 
@@ -1273,7 +1293,7 @@ impl Typesetter {
         if keep > 1 && lines[keep - 1].ends_hyphen {
             keep -= 1;
         }
-        keep
+        (keep, lookahead)
     }
 
     /// Reparte el sobrante de cada renglón-de-segmento entre sus espacios, hasta llenar

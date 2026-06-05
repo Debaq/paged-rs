@@ -244,6 +244,14 @@
       <label>pad x <input type="number" id="pad_x" value="0" step="5" /></label>
       <label>pad y <input type="number" id="pad_y" value="0" step="5" /></label>
 
+      <h2>Apilado (varios en misma posición)</h2>
+      <div class="row" id="stack_dir">
+        <button data-stackdir="vertical">Vertical</button>
+        <button data-stackdir="horizontal">Horizontal</button>
+      </div>
+      <label>separación <input type="number" id="stack_gap" value="16" step="2" min="0" /></label>
+      <div class="hint">Si dos o más insertos comparten página + posición, se reparten como bloque (sin solaparse) con esta separación entre ellos. Orden = orden de la lista.</div>
+
       <h2>Depuración</h2>
       <div class="row" id="debug">
         <button data-debug="false">Limpio</button>
