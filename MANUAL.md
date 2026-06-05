@@ -3,6 +3,10 @@
 > Compositor de texto en Rust que rompe texto en páginas con huecos dinámicos
 > (imágenes, capitulares, siluetas). Salida PNG (raster) o PDF (vectorial).
 > El frontend que viene en el repo es **solo una demo de prueba**, no parte del motor.
+>
+> **Referencia de API completa** (superficie pública del motor + contrato JSON que arma
+> cada app integradora): [`docs/API.md`](docs/API.md). Este manual explica el *porqué*;
+> la API lista el *qué* (cada struct, comando y campo).
 
 ---
 
@@ -271,6 +275,9 @@ página en vez de los píxeles reales → `w*h*4 ≠ rgba.len()`.
 Extras: **versalitas falsas** (mayúsculas a 0.78), **capitular** (drop/hanging),
 **columnas** (rellena izq y luego der; off si hay silueta), **paridad recto/verso**
 con márgenes espejados (`folio.rs:109`).
+
+> La lista exhaustiva de structs, enums y funciones públicas (con `archivo:línea`) está
+> en [`docs/API.md`](docs/API.md) §1; el esquema JSON que arma el frontend, en §2.
 
 ---
 

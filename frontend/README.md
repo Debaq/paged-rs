@@ -4,6 +4,9 @@
 > instantáneo**. No es una app de producto: es una pieza de decisiones de diseño.
 > Cada truco está marcado con su código (`A2`, `B2`, `B3`, `B5`, `D1`, `D2`) tal como
 > aparece en los comentarios de `main.js:255-258`.
+>
+> Para integrar el motor en TU app (qué comandos llamar, qué JSON mandar): la referencia
+> de API está en [`../docs/API.md`](../docs/API.md). Esta demo es solo un consumidor más.
 
 ---
 
@@ -138,3 +141,4 @@ truco.
 | Comando `paginate_doc` | `main.rs:384` |
 | Comando `render_chapter` | `main.rs:403` |
 | Motor de paginación | `src-tauri/src/engine.rs:576` (`flow_document`) |
+| **Referencia de API (comandos + JSON)** | [`../docs/API.md`](../docs/API.md) |
