@@ -5,6 +5,7 @@
 //! del cuerpo en la primera página. El motor no gana ramas: solo recibe un body_top
 //! distinto en la 1ª hoja y un rect de hueco extra.
 
+use crate::hyphen::DocLang;
 use serde::Deserialize;
 
 /// Elemento del rótulo (pila componible, como los campos de folio).
@@ -165,12 +166,56 @@ pub fn spanish_words(n: usize) -> String {
     }
 }
 
-/// Texto a mostrar de un elemento, dado el nº de capítulo (1-based) y el título.
-pub fn element_text(e: &LabelElement, chapter_number: usize, title: &str) -> String {
+/// Número en palabras (inglés), 0..999, capitalizado: "One", "Thirty-one", "One Hundred".
+pub fn english_words(n: usize) -> String {
+    const U: [&str; 20] = [
+        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+        "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen",
+        "seventeen", "eighteen", "nineteen",
+    ];
+    const T: [&str; 10] = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
+    let w = if n < 20 {
+        U[n].to_string()
+    } else if n < 100 {
+        let (t, u) = (n / 10, n % 10);
+        if u == 0 { T[t].to_string() } else { format!("{}-{}", T[t], U[u]) }
+    } else if n < 1000 {
+        let (c, rest) = (n / 100, n % 100);
+        let head = format!("{} hundred", U[c]);
+        if rest == 0 { head } else { format!("{} {}", head, english_words(rest)) }
+    } else {
+        return n.to_string();
+    };
+    // Capitaliza cada palabra (title case ligero: tras espacio o guion).
+    let mut cap_next = true;
+    w.chars()
+        .map(|c| {
+            if cap_next && c.is_alphabetic() {
+                cap_next = false;
+                c.to_ascii_uppercase()
+            } else {
+                cap_next = c == ' ' || c == '-';
+                c
+            }
+        })
+        .collect()
+}
+
+/// Número en palabras según idioma. es/en con tablas propias; el resto cae a árabe.
+pub fn words(lang: DocLang, n: usize) -> String {
+    match lang {
+        DocLang::Es => spanish_words(n),
+        DocLang::En => english_words(n),
+        _ => n.to_string(),
+    }
+}
+
+/// Texto a mostrar de un elemento, dado el nº de capítulo (1-based), el título y el idioma.
+pub fn element_text(e: &LabelElement, chapter_number: usize, title: &str, lang: DocLang) -> String {
     match e.kind {
         ElemKind::Roman => roman(chapter_number),
         ElemKind::Arabic => chapter_number.to_string(),
-        ElemKind::Words => spanish_words(chapter_number),
+        ElemKind::Words => words(lang, chapter_number),
         ElemKind::Labeled => format!("{} {}", e.text.trim(), chapter_number).trim().to_string(),
         ElemKind::Name => title.to_string(),
         ElemKind::Rule => e.text.clone(),

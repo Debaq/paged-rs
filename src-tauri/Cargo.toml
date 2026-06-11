@@ -31,8 +31,10 @@ cosmic-text = "0.12"
 tiny-skia = "0.11"
 base64 = "0.22"
 krilla = "0.8"
-# Guionado: patrones de Liang (Typst). Embebemos SOLO inglés + español por feature.
-hypher = { version = "0.1", default-features = false, features = ["english", "spanish"] }
+# Exportación reflowable (EPUB/DOCX): ambos son ZIP + XML. Solo el writer ZIP.
+zip = { version = "2", default-features = false, features = ["deflate"] }
+# Guionado: patrones de Liang (Typst). Embebemos es/en/fr/de/it/pt por feature.
+hypher = { version = "0.1", default-features = false, features = ["alloc", "english", "spanish", "french", "german", "italian", "portuguese"] }
 
 [profile.dev]
 # shaping + font scan are the slow bits; opt deps lightly for snappier feedback

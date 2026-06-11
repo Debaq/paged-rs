@@ -44,7 +44,7 @@ fn page() -> PageConfig {
 fn folio_off() -> FolioConfig {
     let b = BandConfig { left: FieldKind::None, center: FieldKind::None, right: FieldKind::None, mirror: false };
     FolioConfig {
-        enabled: false, header_h: 0.0, footer_h: 0.0, number_start: 1,
+        enabled: false, header_h: 0.0, footer_h: 0.0, number_start: 1, folio_size: 0.0,
         book_title: String::new(), author: String::new(), fixed_text: String::new(),
         chapter_start_recto: false, hide_header_on_chapter_start: false, hide_footer_on_chapter_start: false,
         header: b, footer: b, uppercase: false, fixed_recto: String::new(), fixed_verso: String::new(), side: Default::default(),
@@ -59,7 +59,7 @@ fn opening_off() -> OpeningConfig {
 fn box_spec() -> ImageSpec {
     let frame = FrameSpec { style: FrameStyle::None, offset: 0.0, thin: 1.5, thick: 4.0, sep: 3.0, thick_outside: true, bracket_len: 40.0, color: [0, 0, 0] };
     // pos 1 = arriba-izquierda; caja 120×120 px.
-    ImageSpec { mode: ImageMode::Box, position: 1, w: 120.0, h: 120.0, pad_x: 0.0, pad_y: 0.0, gutter: Gutter::uniform(10.0), frame, caption_side: CaptionSide::None, object_fit: ObjectFit::Fill }
+    ImageSpec { mode: ImageMode::Box, position: 1, w: 120.0, h: 120.0, pad_x: 0.0, pad_y: 0.0, gutter: Gutter::uniform(10.0), frame, caption_side: CaptionSide::None, object_fit: ObjectFit::Fill, stack_dir: Default::default(), stack_gap: 16.0 }
 }
 const BODY: &str = "El motor dibuja los pixeles reales de la imagen sin depender de la silueta. \
 Este parrafo rodea la caja y baja por la pagina para que haya suficiente texto que fluya alrededor \
@@ -71,8 +71,8 @@ fn render_one_insert(image: Option<ImageData>, sil: Option<SilParams>) -> (Pixma
     let spec = box_spec();
     let visual = place_image(&page, &spec, true).visual;
     let mut ts = Typesetter::new(page.font_size, page.line_height);
-    let chapters = vec![Chapter { title: "T".into(), text: BODY.into(), lang: "es".into(), runs: vec![] }];
-    let opts = RenderOpts { justify: true, hyphenate: true, widows: true, debug: false, paragraph_indent: 0.0, para_spacing_em: 0.4, smart_quotes: false, scene_break: Default::default() };
+    let chapters = vec![Chapter { title: "T".into(), text: BODY.into(), lang: "es".into(), runs: vec![], section_title: String::new(), group_label: String::new(), show_in_toc: true }];
+    let opts = RenderOpts { justify: true, hyphenate: true, widows: true, debug: false, paragraph_indent: 0.0, para_spacing_em: 0.4, smart_quotes: false, scene_break: Default::default(), print: Default::default(), scene_image: None, folio_ornaments: vec![], hanging_punct: false, baseline_grid: false };
     let inserts = vec![InsertInput { page: 1, spec, caption: String::new(), columns: false, image, sil }];
     let pages = render_document(&mut ts, &page, &opts, &chapters, &folio_off(), &opening_off(), &[], &inserts, &[], &[]).unwrap();
     let pm = Pixmap::decode_png(&pages[0].png).unwrap();

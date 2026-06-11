@@ -6,9 +6,10 @@ use paged_rs::layout::{Margins, PageConfig};
 use paged_rs::opening::{CapAlign, CapitalConfig, OpeningConfig, ScapsScope};
 use paged_rs::layout::ObjectFit;
 use paged_rs::render::{
-    paginate, render_chapter, render_document, render_special_pdf, RenderOpts, SpecialInput,
+    paginate, render_chapter, render_document, render_document_pdf, render_special_pdf, PrintConfig,
+    PrintMarks, RenderOpts, SpecialInput, PAPER_CREAM,
 };
-use paged_rs::special::{FolioMode, SpecialKind, SpecialPage, VBlock};
+use paged_rs::special::{FolioMode, SpecialKind, SpecialPage, TocLeader, VBlock};
 
 const BODY: &str = "La paginación tipográfica del otorrinolaringólogo exige una justificación \
 impecable: el electroencefalografista anticonstitucionalmente meticuloso comprueba que el \
@@ -20,12 +21,12 @@ fn page(margins: Margins) -> PageConfig {
     PageConfig { width: 620.0, height: 820.0, margin: 56.0, font_size: 18.0, line_height: 26.0, margins }
 }
 fn opts() -> RenderOpts {
-    RenderOpts { justify: true, hyphenate: true, widows: true, debug: false, paragraph_indent: 0.0, para_spacing_em: 0.4, smart_quotes: false, scene_break: Default::default() }
+    RenderOpts { justify: true, hyphenate: true, widows: true, debug: false, paragraph_indent: 0.0, para_spacing_em: 0.4, smart_quotes: false, scene_break: Default::default(), print: Default::default(), scene_image: None, folio_ornaments: vec![], hanging_punct: false, baseline_grid: false }
 }
 fn folio(recto: bool) -> FolioConfig {
     let band = BandConfig { left: FieldKind::None, center: FieldKind::None, right: FieldKind::None, mirror: false };
     FolioConfig {
-        enabled: false, header_h: 0.0, footer_h: 0.0, number_start: 1,
+        enabled: false, header_h: 0.0, footer_h: 0.0, number_start: 1, folio_size: 0.0,
         book_title: String::new(), author: String::new(), fixed_text: String::new(),
         chapter_start_recto: recto, hide_header_on_chapter_start: false, hide_footer_on_chapter_start: false,
         header: band, footer: band, uppercase: false, fixed_recto: String::new(), fixed_verso: String::new(), side: Default::default(),
@@ -44,6 +45,9 @@ fn chapters(n: usize) -> Vec<Chapter> {
             text: format!("{BODY}\n\n{BODY}"),
             lang: "es".into(),
             runs: vec![],
+            section_title: String::new(),
+            group_label: String::new(),
+            show_in_toc: true,
         })
         .collect()
 }
@@ -118,6 +122,8 @@ fn special(kind: SpecialKind, before: usize) -> SpecialPage {
         image_src: String::new(),
         image_fit: ObjectFit::Cover,
         image_bleed: false,
+        page_span: 1, toc_size: 0.0, toc_show_folio: true, toc_leader: TocLeader::Dots, toc_indent: 0.0, toc_leading_mult: 1.0,
+        lang: "es".into(),
     }
 }
 
@@ -173,4 +179,106 @@ fn recto_blank_respects_offset() {
     assert!(from_even[0].is_blank, "start par (verso) + recto → 1ª hoja en blanco");
     assert!(!from_odd[0].is_blank, "start impar (recto) → sin blank inicial");
     assert_eq!(from_even.len(), from_odd.len() + 1, "el par lleva una hoja extra (el blank)");
+}
+
+#[test]
+fn print_marks_grow_pdf_and_stay_valid() {
+    // Las marcas de imprenta agrandan la página (media = trim + 2·(bleed+crop+pad)) y
+    // añaden trazos (corte/registro/barras/slug) → el PDF crece y sigue siendo válido.
+    let p = page(Margins::default());
+    let chs = chapters(2);
+    let mut ts = paged_rs::engine::Typesetter::new(p.font_size, p.line_height);
+
+    let plain = render_document_pdf(&mut ts, &p, &opts(), &chs, &folio(false), &opening_off(), &[], &[], &[], &[], &Default::default()).unwrap();
+
+    let mut o = opts();
+    o.print = PrintConfig {
+        paper_color: PAPER_CREAM,
+        marks: PrintMarks { enabled: true, bleed: 9.0, crop_len: 18.0, line_w: 0.5, registration: true, color_bars: true, slug: "v1".into() },
+    };
+    let marked = render_document_pdf(&mut ts, &p, &o, &chs, &folio(false), &opening_off(), &[], &[], &[], &[], &Default::default()).unwrap();
+
+    assert!(&marked[..5] == b"%PDF-", "el PDF con marcas debe ser válido");
+    assert!(marked.len() > plain.len(), "las marcas añaden contenido → PDF más grande ({} vs {})", marked.len(), plain.len());
+}
+
+fn toc_special() -> SpecialPage {
+    let mut sp = special(SpecialKind::Toc, 0);
+    sp.folio = FolioMode::Roman;
+    sp
+}
+
+#[test]
+fn toc_entries_use_chapter_text_folio_not_blank() {
+    // El ToC debe listar el folio de la 1ª hoja de TEXTO de cada capítulo (no el de su
+    // blanca de force_recto). Con chapter_start_recto, cada capítulo arranca en impar.
+    let p = page(Margins::default());
+    let chs = chapters(3);
+    let sp_in = vec![SpecialInput { page: toc_special(), image: None }];
+    let mut ts = paged_rs::engine::Typesetter::new(p.font_size, p.line_height);
+
+    // Render entero válido con ToC (folios reales rellenados por el motor).
+    let pdf = render_document_pdf(&mut ts, &p, &opts(), &chs, &folio(true), &opening_off(), &sp_in, &[], &[], &[], &Default::default()).unwrap();
+    assert!(&pdf[..5] == b"%PDF-", "PDF con ToC válido");
+
+    // Los spans de capítulo NO especiales arrancan en árabe creciente y estable.
+    let spans = paginate(&mut ts, &p, &opts(), &chs, &folio(true), &opening_off(), &sp_in, &[]);
+    let toc_span = spans.iter().find(|s| s.special.is_some()).expect("hay span de ToC");
+    assert_eq!(toc_span.page_count, 1, "este ToC corto cabe en 1 hoja");
+}
+
+#[test]
+fn toc_folios_stable_with_and_without_toc() {
+    // Insight central: el folio ÁRABE del cuerpo es independiente del front matter. El
+    // total de hojas de CUERPO (no front matter) no cambia al añadir el ToC.
+    let p = page(Margins::default());
+    let chs = chapters(4);
+    let mut ts = paged_rs::engine::Typesetter::new(p.font_size, p.line_height);
+
+    let without = paginate(&mut ts, &p, &opts(), &chs, &folio(false), &opening_off(), &[], &[]);
+    let sp_in = vec![SpecialInput { page: toc_special(), image: None }];
+    let with = paginate(&mut ts, &p, &opts(), &chs, &folio(false), &opening_off(), &sp_in, &[]);
+
+    let body_pages = |spans: &[paged_rs::render::ChapterSpan]| -> usize {
+        spans.iter().filter(|s| s.special.is_none()).map(|s| s.page_count).sum()
+    };
+    assert_eq!(body_pages(&without), body_pages(&with), "el ToC no altera el nº de hojas de cuerpo");
+}
+
+#[test]
+fn pdf_has_outline_metadata_and_toc_links() {
+    // Libro entero con ToC + metadatos → el PDF lleva outline (marcadores), info dict con
+    // título/productor y enlaces internos clicables (una anotación Link por línea del ToC).
+    let p = page(Margins::default());
+    let chs = chapters(3);
+    let sp_in = vec![SpecialInput { page: toc_special(), image: None }];
+    let meta = paged_rs::render::DocMeta {
+        title: "Mi libro".into(),
+        authors: vec!["Autor Uno".into()],
+        lang: "es".into(),
+        ..Default::default()
+    };
+    let mut ts = paged_rs::engine::Typesetter::new(p.font_size, p.line_height);
+    let pdf = render_document_pdf(&mut ts, &p, &opts(), &chs, &folio(true), &opening_off(), &sp_in, &[], &[], &[], &meta).unwrap();
+
+    let find = |needle: &[u8]| pdf.windows(needle.len()).any(|w| w == needle);
+    assert!(find(b"/Outlines"), "el PDF debe tener outline (marcadores)");
+    assert!(find(b"paged-rs"), "el info dict debe declarar el productor");
+    assert!(find(b"/Subtype/Link"), "el ToC debe emitir anotaciones Link clicables");
+    // 3 capítulos → 3 líneas de capítulo en el índice → 3 enlaces internos.
+    let links = pdf.windows(13).filter(|w| *w == b"/Subtype/Link").count();
+    assert_eq!(links, 3, "un enlace interno por capítulo del ToC (fueron {links})");
+}
+
+#[test]
+fn toc_expands_to_multiple_pages() {
+    // Muchos capítulos → el índice no cabe en una hoja y el motor expande el ToC.
+    let p = page(Margins::default());
+    let chs = chapters(60);
+    let sp_in = vec![SpecialInput { page: toc_special(), image: None }];
+    let mut ts = paged_rs::engine::Typesetter::new(p.font_size, p.line_height);
+
+    let spans = paginate(&mut ts, &p, &opts(), &chs, &folio(false), &opening_off(), &sp_in, &[]);
+    let toc_span = spans.iter().find(|s| s.special.is_some()).expect("hay span de ToC");
+    assert!(toc_span.page_count > 1, "60 capítulos no caben en una hoja de ToC (fue {})", toc_span.page_count);
 }

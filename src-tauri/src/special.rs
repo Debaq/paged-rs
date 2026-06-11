@@ -78,10 +78,65 @@ pub struct SpecialPage {
     /// `true` = imagen a sangre (toda la hoja); `false` = dentro del cuerpo (con márgenes).
     #[serde(default)]
     pub image_bleed: bool,
+    /// Cuántas hojas físicas ocupa este special. Normalmente 1; el ToC lo expande cuando
+    /// sus entradas no caben en una hoja. El motor lo calcula para `Toc` (ver
+    /// `render::paginate`/`render_document`); para el resto se respeta el valor dado.
+    #[serde(default = "default_page_span")]
+    pub page_span: usize,
+    /// Idioma de la página (código: "es"/"en"/"fr"/"de"/"it"/"pt"). Lo usa el render de
+    /// sus `elements` para `ElemKind::Words` (número en palabras). Default "es".
+    #[serde(default = "default_lang")]
+    pub lang: String,
+    /// Tamaño de fuente de las ENTRADAS del índice (ToC), en px. 0 = usa el del cuerpo
+    /// (compat). Afecta líneas de entrada, líderes de puntos y la paginación del ToC; el
+    /// leading se escala conservando la razón del cuerpo. Solo aplica a `kind == Toc`.
+    #[serde(default)]
+    pub toc_size: f32,
+    /// ToC: mostrar el número de página (folio) por entrada. Default true. Solo `Toc`.
+    #[serde(default = "default_true")]
+    pub toc_show_folio: bool,
+    /// ToC: estilo de líder entre título y folio (puntos / línea / nada). Solo `Toc`.
+    #[serde(default)]
+    pub toc_leader: TocLeader,
+    /// ToC: sangría (px) de las entradas de capítulo (level 1). Default 0. Solo `Toc`.
+    #[serde(default)]
+    pub toc_indent: f32,
+    /// ToC: multiplicador de interlínea entre entradas. Default 1.0. Solo `Toc`.
+    #[serde(default = "default_leading")]
+    pub toc_leading_mult: f32,
+}
+
+/// Estilo del líder que rellena el hueco entre el título de una entrada del ToC y su folio.
+#[derive(Clone, Copy, Debug, PartialEq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TocLeader {
+    /// Puntos: "Título......12" (clásico). Default.
+    #[default]
+    Dots,
+    /// Línea fina continua entre título y folio.
+    Line,
+    /// Sin líder (solo título y folio, o solo título si el folio está oculto).
+    None,
 }
 
 fn default_fit() -> ObjectFit {
     ObjectFit::Cover
+}
+
+fn default_page_span() -> usize {
+    1
+}
+
+fn default_lang() -> String {
+    "es".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_leading() -> f32 {
+    1.0
 }
 
 impl SpecialPage {

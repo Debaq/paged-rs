@@ -19,6 +19,10 @@ pub enum FieldKind {
     Author,
     /// Running header: el título del capítulo AL QUE PERTENECE esa página.
     ChapterTitle,
+    /// Running header: el título de la SECCIÓN (subunidad genérica) del capítulo. El
+    /// motor no sabe qué es: lo provee `Chapter.section_title`. Uso típico: sección en
+    /// verso, capítulo en recto.
+    SectionTitle,
     FixedText,
 }
 
@@ -59,6 +63,10 @@ pub struct FolioConfig {
     pub enabled: bool,
     pub header_h: f32,
     pub footer_h: f32,
+    /// Tamaño de fuente de los folios (header/footer/lateral), en px. 0 = usa el del
+    /// cuerpo (compat). El leading se escala conservando la razón del cuerpo.
+    #[serde(default)]
+    pub folio_size: f32,
     /// Número que se muestra en la hoja física 1 (offset de inicio).
     pub number_start: i32,
     pub book_title: String,
@@ -151,10 +159,27 @@ pub struct Chapter {
     /// Estilos en línea. Vacío = `text` plano como un run regular (compat).
     #[serde(default)]
     pub runs: Vec<crate::engine::StyledRun>,
+    /// Título de la SECCIÓN (subunidad genérica) a la que pertenece este capítulo.
+    /// El motor no lo interpreta; lo muestra `FieldKind::SectionTitle` en el folio.
+    /// Vacío = sin sección.
+    #[serde(default)]
+    pub section_title: String,
+    /// Etiqueta de AGRUPACIÓN genérica para el índice (ToC): capítulos consecutivos con
+    /// el mismo `group_label` no vacío forman un grupo con su encabezado. Vacío = sin grupo.
+    #[serde(default)]
+    pub group_label: String,
+    /// Si false, este capítulo NO aparece como entrada del índice (ToC). Default true
+    /// (compat). Lo usa el adapter para excluir matter (prólogo/epílogo) cuando se pide.
+    #[serde(default = "default_true")]
+    pub show_in_toc: bool,
 }
 
 fn default_lang() -> String {
     "es".to_string()
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// Datos de la página que el folio necesita (los produce el orquestador a partir del
@@ -167,6 +192,8 @@ pub struct PageMeta {
     /// que el espejo interior/exterior no dependa de la numeración dual.
     pub recto: bool,
     pub chapter_title: String,
+    /// Título de sección de la página (subunidad genérica). Vacío = sin sección.
+    pub section_title: String,
     pub is_chapter_start: bool,
     pub is_blank: bool,
 }
@@ -193,6 +220,7 @@ fn field_text(kind: FieldKind, meta: &PageMeta, cfg: &FolioConfig) -> String {
         FieldKind::BookTitle => cfg.book_title.clone(),
         FieldKind::Author => cfg.author.clone(),
         FieldKind::ChapterTitle => meta.chapter_title.clone(),
+        FieldKind::SectionTitle => meta.section_title.clone(),
         // Texto fijo por paridad: recto/verso si están seteados, si no el genérico.
         FieldKind::FixedText => {
             let by_parity = if meta.recto { &cfg.fixed_recto } else { &cfg.fixed_verso };
@@ -250,6 +278,38 @@ pub fn folio_lines(cfg: &FolioConfig, page: &PageConfig, meta: &PageMeta) -> Vec
         out.push(l);
     }
     out
+}
+
+/// La línea del NÚMERO DE PÁGINA (si se muestra en esta hoja), con su banda y alineación.
+/// La usa el render para centrar el "folio decorado" sobre el número. Busca en header,
+/// luego footer, luego folio lateral; respeta las mismas reglas de omisión.
+pub fn page_number_line(cfg: &FolioConfig, page: &PageConfig, meta: &PageMeta) -> Option<FolioLine> {
+    if !cfg.enabled || meta.is_blank {
+        return None;
+    }
+    let recto = meta.recto;
+    let find = |b: &BandConfig, band: Rectf| -> Option<FolioLine> {
+        band_items(b, recto)
+            .into_iter()
+            .find(|(k, _)| *k == FieldKind::PageNumber)
+            .map(|(_, align)| FolioLine { text: field_text(FieldKind::PageNumber, meta, cfg), align, band })
+    };
+    let show_header = !(meta.is_chapter_start && cfg.hide_header_on_chapter_start);
+    if show_header && cfg.header_h > 0.0 {
+        if let Some(l) = find(&cfg.header, cfg.header_band(page, recto)) {
+            return Some(l);
+        }
+    }
+    let show_footer = !(meta.is_chapter_start && cfg.hide_footer_on_chapter_start);
+    if show_footer && cfg.footer_h > 0.0 {
+        if let Some(l) = find(&cfg.footer, cfg.footer_band(page, recto)) {
+            return Some(l);
+        }
+    }
+    if cfg.side.enabled && cfg.side.field == FieldKind::PageNumber {
+        return side_folio_line(cfg, page, meta);
+    }
+    None
 }
 
 /// Línea de folio en el margen EXTERIOR (lateral). La franja exterior depende de la

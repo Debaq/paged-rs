@@ -2,6 +2,7 @@
 //! tests) sin arrancar Tauri ni necesitar display.
 
 pub mod engine;
+pub mod export;
 pub mod folio;
 pub mod hyphen;
 pub mod layout;

@@ -11,10 +11,10 @@ fn page() -> PageConfig {
     PageConfig { width: 620.0, height: 820.0, margin: 56.0, font_size: 18.0, line_height: 26.0, margins: Default::default() }
 }
 fn cfg() -> FlowConfig {
-    FlowConfig { justify: true, hyphenate: true, left_min: 2, right_min: 3, max_consec_hyphen: 2, widow_orphan_min: 2, indent: 0.0, para_gap: 11.7, smart_quotes: false }
+    FlowConfig { justify: true, hyphenate: true, left_min: 2, right_min: 3, max_consec_hyphen: 2, widow_orphan_min: 2, indent: 0.0, para_gap: 11.7, smart_quotes: false, hanging_punct: false, baseline_grid: false }
 }
 fn run(text: &str, bold: bool, italic: bool, underline: bool, strike: bool) -> StyledRun {
-    StyledRun { text: text.to_string(), style: RunStyle { bold, italic, underline, strike } }
+    StyledRun { text: text.to_string(), style: RunStyle { bold, italic, underline, strike, ..Default::default() } }
 }
 fn flow_runs(ts: &mut Typesetter, runs: Vec<StyledRun>) -> Vec<PageLayout> {
     let p = page();

@@ -22,7 +22,7 @@ fn main() {
     let header = BandConfig { left: FieldKind::None, center: FieldKind::FixedText, right: FieldKind::None, mirror: false };
     let footer = BandConfig { left: FieldKind::None, center: FieldKind::PageNumber, right: FieldKind::None, mirror: false };
     let folio = FolioConfig {
-        enabled: true, header_h: 40.0, footer_h: 34.0, number_start: 1,
+        enabled: true, header_h: 40.0, footer_h: 34.0, number_start: 1, folio_size: 0.0,
         book_title: "Libro".into(), author: "Autora".into(), fixed_text: String::new(),
         chapter_start_recto: false, hide_header_on_chapter_start: true, hide_footer_on_chapter_start: false,
         header, footer,
@@ -42,10 +42,10 @@ fn main() {
         ],
         capital: CapitalConfig { enabled: false, lines: 3, align: CapAlign::Drop, gutter: 8.0, font_size: 60.0, small_caps: ScapsScope::None },
     };
-    let opts = RenderOpts { justify: true, hyphenate: true, widows: true, debug: false, paragraph_indent: 22.0, para_spacing_em: 0.4, smart_quotes: true, scene_break: Default::default() };
+    let opts = RenderOpts { justify: true, hyphenate: true, widows: true, debug: false, paragraph_indent: 22.0, para_spacing_em: 0.4, smart_quotes: true, scene_break: Default::default(), print: Default::default(), scene_image: None, folio_ornaments: vec![], hanging_punct: false, baseline_grid: false };
 
     let text = std::iter::repeat(LOREM).take(10).collect::<Vec<_>>().join("\n\n");
-    let chapters: Vec<Chapter> = (0..2).map(|i| Chapter { title: format!("El título {}", i + 1), text: text.clone(), lang: "es".into(), runs: vec![] }).collect();
+    let chapters: Vec<Chapter> = (0..2).map(|i| Chapter { title: format!("El título {}", i + 1), text: text.clone(), lang: "es".into(), runs: vec![], section_title: String::new(), group_label: String::new(), show_in_toc: true }).collect();
 
     let pngs = render_document(&mut ts, &page, &opts, &chapters, &folio, &opening, &[], &[], &[], &[]).unwrap();
     for (i, p) in pngs.iter().enumerate() {

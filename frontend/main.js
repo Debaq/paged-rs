@@ -345,7 +345,7 @@ async function renderPdf() {
         div.id = `pg-${globalN}`;
         div.dataset.ci = c.ci; div.dataset.local = i + 1;
         // max-width:none anula el cap heredado de `.page` (modo PNG) que deformaba el aspecto.
-        div.style.cssText = `width:${W}px;height:${H}px;max-width:none;margin:0 auto 14px;background:#fff`;
+        div.style.cssText = `width:${W}px;height:${H}px;max-width:none;margin:0 auto 14px;background:#fff;position:relative`;
         stage.appendChild(div);
         pageIO.observe(div);
         if (i === 0) {
@@ -417,7 +417,17 @@ async function drawPage(div, token) {
     canvas.style.cssText = "width:100%;height:100%;display:block";
     await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
     if (token !== pdfRenderToken) return;
-    div.replaceChildren(canvas); // D1: recién acá sacamos lo viejo, ya con el nuevo listo
+
+    // Capa de texto seleccionable: span transparentes alineados al render.
+    const cssViewport = page.getViewport({ scale: scaleCss });
+    const tl = document.createElement("div");
+    tl.className = "textLayer";
+    tl.style.setProperty("--scale-factor", scaleCss);
+    const textLayer = new pdfjsLib.TextLayer({ textContentSource: page.streamTextContent(), container: tl, viewport: cssViewport });
+    await textLayer.render();
+    if (token !== pdfRenderToken) return;
+
+    div.replaceChildren(canvas, tl); // D1: recién acá sacamos lo viejo, ya con el nuevo listo
     div.dataset.rendered = "1";
   } catch (_) {
     /* cancelado o página fuera de rango: ignorar */
@@ -654,6 +664,56 @@ stage.addEventListener("scroll", () => {
   clearTimeout(scrollTimer);
   scrollTimer = setTimeout(() => prefetchNeighbors(pdfRenderToken), 120);
 });
+
+// ====================== Selección de texto → copiar + emitir ======================
+// El usuario selecciona texto sobre la capa transparente; al soltar emitimos el
+// texto + capítulo + hoja para que el programa anfitrión navegue a ese lugar.
+const emitEvent = window.__TAURI__?.event?.emit;
+
+// .page que contiene un nodo del DOM (sube desde el nodo de selección).
+function pageDivOf(node) {
+  let el = node && (node.nodeType === 1 ? node : node.parentElement);
+  return el ? el.closest(".page") : null;
+}
+
+// Devuelve {text, chapter, chapterTitle, page, local} de la selección actual, o null.
+function currentSelectionPayload() {
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed) return null;
+  const text = sel.toString().trim();
+  if (!text) return null;
+  const div = pageDivOf(sel.anchorNode) || pageDivOf(sel.focusNode);
+  if (!div) return null; // selección fuera del documento
+  const ci = parseInt(div.dataset.ci, 10);
+  const local = parseInt(div.dataset.local, 10);
+  const globalN = parseInt((div.id || "pg-0").slice(3), 10);
+  return {
+    text,
+    chapter: ci,
+    chapter_title: (CHAPTERS[ci] && CHAPTERS[ci].title) || `Capítulo ${ci + 1}`,
+    page: globalN,    // hoja física global
+    local,            // página dentro del capítulo
+  };
+}
+
+// Copia al portapapeles y emite el evento (idempotente: no repite la misma selección).
+let lastEmitted = "";
+async function emitSelection(force) {
+  const p = currentSelectionPayload();
+  if (!p) return;
+  const sig = `${p.chapter}#${p.page}#${p.text}`;
+  if (!force && sig === lastEmitted) return;
+  lastEmitted = sig;
+  try { await navigator.clipboard.writeText(p.text); } catch (_) { /* sin permiso de clipboard: el copy nativo cubre Ctrl+C */ }
+  if (emitEvent) emitEvent("text-selected", p);
+  info.textContent = `SELECCIÓN · cap ${p.chapter + 1} · hoja ${p.page}\n${p.text.length} car. copiados + emitidos\n“${p.text.slice(0, 60)}${p.text.length > 60 ? "…" : ""}”`;
+}
+
+// Soltar el mouse o teclado tras seleccionar → emite.
+stage.addEventListener("mouseup", () => setTimeout(() => emitSelection(false), 0));
+document.addEventListener("keyup", (e) => { if (e.shiftKey || e.key === "Shift") emitSelection(false); });
+// Ctrl+C nativo: aseguramos clipboard + evento aunque el span sea transparente.
+document.addEventListener("copy", () => emitSelection(true));
 
 syncControls();
 markActive();

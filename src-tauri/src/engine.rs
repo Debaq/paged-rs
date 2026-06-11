@@ -62,6 +62,12 @@ impl Placement {
 /// el flujo del cuerpo; los folios la consumen aguas abajo.
 pub struct PageLayout {
     pub placements: Vec<Placement>,
+    /// Filetes de separador de escena (`SceneStyle::Line`) que caen en esta hoja.
+    /// El render los dibuja como reglas finas (no son texto). Vacío en lo normal.
+    pub rules: Vec<Rectf>,
+    /// Bandas donde el render debe dibujar la viñeta de separador (`SceneStyle::Image`),
+    /// centrada y a escala. Vacío salvo en separadores de escena con imagen.
+    pub scene_images: Vec<Rectf>,
     pub has_image: bool,
     pub chapter_index: usize,
     pub is_chapter_start: bool,
@@ -69,6 +75,10 @@ pub struct PageLayout {
     /// Índice de la página especial (front/back matter) que ocupa esta hoja. `None` =
     /// hoja normal de capítulo. El motor no la dibuja; solo la cuenta para paridad/folio.
     pub special: Option<usize>,
+    /// Desplazamiento de hoja DENTRO de una página especial multipágina (0-based). Solo
+    /// relevante si `special` es `Some` y su `page_span > 1` (p.ej. ToC largo): el render
+    /// usa este offset para dibujar la franja de entradas que toca a esta hoja.
+    pub special_ofs: usize,
     /// Espacio vertical sobrante al pie (ragged bottom) tras empujar viudas/huérfanas.
     pub bottom_gap: f32,
 }
@@ -76,29 +86,39 @@ pub struct PageLayout {
 /// Empuja una página especial (front/back matter) a `pages`, con su blanca de
 /// `force_recto` si la hoja actual es verso. Avanza `physical`. Misma fuente de
 /// paridad que el cuerpo y los folios (`folio::number_is_recto`).
-fn push_special(pages: &mut Vec<PageLayout>, physical: &mut usize, idx: usize, force_recto: bool, number_start: i32) {
+fn push_special(pages: &mut Vec<PageLayout>, physical: &mut usize, idx: usize, force_recto: bool, page_span: usize, number_start: i32) {
     if force_recto && !crate::folio::number_is_recto((*physical - 1) as i32 + number_start) {
         pages.push(PageLayout {
             placements: Vec::new(),
+            rules: Vec::new(),
+            scene_images: Vec::new(),
             has_image: false,
             chapter_index: 0,
             is_chapter_start: false,
             is_blank: true,
             special: None,
+            special_ofs: 0,
             bottom_gap: 0.0,
         });
         *physical += 1;
     }
-    pages.push(PageLayout {
-        placements: Vec::new(),
-        has_image: false,
-        chapter_index: 0,
-        is_chapter_start: false,
-        is_blank: false,
-        special: Some(idx),
-        bottom_gap: 0.0,
-    });
-    *physical += 1;
+    // Un special puede ocupar varias hojas (ToC largo): una `PageLayout` por hoja, todas
+    // con el mismo índice y un `special_ofs` creciente.
+    for ofs in 0..page_span.max(1) {
+        pages.push(PageLayout {
+            placements: Vec::new(),
+            rules: Vec::new(),
+            scene_images: Vec::new(),
+            has_image: false,
+            chapter_index: 0,
+            is_chapter_start: false,
+            is_blank: false,
+            special: Some(idx),
+            special_ofs: ofs,
+            bottom_gap: 0.0,
+        });
+        *physical += 1;
+    }
 }
 
 /// Cursor de flujo: párrafo, palabra y offset de byte DENTRO de la palabra (>0 cuando
@@ -119,6 +139,10 @@ struct LineInfo {
     is_para_last: bool,
     ends_hyphen: bool,
     y: f32,
+    /// Filete de separador de escena ocupando esta "línea" (sin texto). None = línea normal.
+    rule: Option<Rectf>,
+    /// Banda para la viñeta (`SceneStyle::Image`): el render dibuja la imagen centrada aquí.
+    scene_image: Option<Rectf>,
 }
 
 /// Parámetros de calidad del flujo.
@@ -138,8 +162,38 @@ pub struct FlowConfig {
     pub para_gap: f32,
     /// Comillas tipográficas: convierte " ' rectas a “ ” ‘ ’ según contexto.
     pub smart_quotes: bool,
+    /// Puntuación colgante / márgenes ópticos: la puntuación de cierre sobresale del
+    /// margen derecho (en líneas justificadas) y la de apertura del izquierdo, para que el
+    /// borde se vea ópticamente recto. Default false (salida idéntica al modo previo).
+    pub hanging_punct: bool,
+    /// Rejilla de base: las baselines se enganchan a una grilla de paso `line_height`
+    /// anclada en `body_top`, de modo que líneas de páginas enfrentadas coinciden. El
+    /// espacio entre párrafos y los separadores de escena se redondean a líneas enteras.
+    /// Default false.
+    pub baseline_grid: bool,
     // Nota: el modo de flujo del hueco (interrumpido/columnas) ya NO vive aquí; es
     // POR INSERTO (InsertGeom.columns) y el motor lo agrega por página.
+}
+
+/// ¿Carácter que "cuelga" en el margen DERECHO? (puntuación de cierre + guiones.)
+fn hangs_right(c: char) -> bool {
+    matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '-' | '\u{2013}' | '\u{2014}'
+        | ')' | ']' | '»' | '”' | '’' | '"' | '\'')
+}
+
+/// ¿Carácter que "cuelga" en el margen IZQUIERDO? (puntuación de apertura.)
+fn hangs_left(c: char) -> bool {
+    matches!(c, '«' | '“' | '‘' | '¿' | '¡' | '(' | '[' | '"' | '\'')
+}
+
+/// Redondea `y` hacia ABAJO-en-la-página (siguiente línea de grilla ≥ y) sobre la grilla
+/// `origin + k·step`. Con epsilon para no saltar de más cuando `y` ya está sobre la grilla.
+fn snap_to_grid(y: f32, origin: f32, step: f32) -> f32 {
+    if step <= 0.0 {
+        return y;
+    }
+    let k = ((y - origin) / step - 1e-3).ceil();
+    origin + k * step
 }
 
 /// Geometría de un inserto para el flujo: a qué hoja va, su rect de exclusión (si es
@@ -178,6 +232,11 @@ pub enum SceneStyle {
     Glyph,
     /// Solo espacio en blanco extra (sin ornamento).
     Space,
+    /// Filete horizontal centrado (regla fina). Ancho = `rule_width_frac` del cuerpo.
+    Line,
+    /// Viñeta: imagen centrada (la provee el render). Alto = `image_h`; el ancho se deriva
+    /// del aspecto de la imagen al dibujar (object-fit contain en la banda).
+    Image,
 }
 
 /// Config del separador de escena. Detecta párrafos que (sin espacios) son solo
@@ -189,11 +248,30 @@ pub struct SceneBreakConfig {
     pub glyph: String,
     pub space_before: f32,
     pub space_after: f32,
+    /// Ancho del filete (`Line`) como fracción del ancho del cuerpo. Default 0.30.
+    #[serde(default = "default_rule_frac")]
+    pub rule_width_frac: f32,
+    /// Alto reservado para la viñeta (`Image`) en px/pt. Default 24. El render dibuja la
+    /// imagen centrada a esta altura (manteniendo aspecto).
+    #[serde(default = "default_scene_image_h")]
+    pub image_h: f32,
+    /// Ruta/nombre del PNG de la viñeta (`Image`), para el contrato JSON. El motor (lib)
+    /// no lo lee: lo decodifica el consumidor (main.rs) → `RenderOpts.scene_image`.
+    #[serde(default)]
+    pub image_src: String,
+}
+
+fn default_rule_frac() -> f32 {
+    0.30
+}
+
+fn default_scene_image_h() -> f32 {
+    24.0
 }
 
 impl Default for SceneBreakConfig {
     fn default() -> Self {
-        Self { style: SceneStyle::None, glyph: String::new(), space_before: 0.0, space_after: 0.0 }
+        Self { style: SceneStyle::None, glyph: String::new(), space_before: 0.0, space_after: 0.0, rule_width_frac: default_rule_frac(), image_h: default_scene_image_h(), image_src: String::new() }
     }
 }
 
@@ -219,9 +297,111 @@ fn para_is_scene_break(words: &[Token]) -> bool {
     sep >= 2
 }
 
-/// Comillas tipográficas: `"`→“/” y `'`→‘/’/’ según contexto (apertura tras espacio o
-/// signo de apertura; cierre/apóstrofo en otro caso). Heurística sin diccionario.
-fn smartify(s: &str) -> String {
+/// ¿El párrafo es un salto de página manual? ([pagebreak], [pb], <pagebreak>).
+fn para_is_page_break(words: &[Token]) -> bool {
+    words.len() == 1 && (words[0].text == "[pagebreak]" || words[0].text == "[pb]" || words[0].text == "<pagebreak>")
+}
+
+/// ¿El párrafo es un salto de COLUMNA manual? ([columnbreak], [colbreak], [cb]). Solo tiene
+/// efecto en modo columnas (banda de inserto con 2 segmentos): cierra la columna actual y el
+/// texto sigue en la siguiente. Fuera de columnas se ignora (no se imprime).
+fn para_is_column_break(words: &[Token]) -> bool {
+    words.len() == 1 && (words[0].text == "[columnbreak]" || words[0].text == "[colbreak]" || words[0].text == "[cb]")
+}
+
+/// Escala de párrafo según su nivel de subtítulo: `[h2]` agrandado; `[h3]` y normal 1.0.
+fn head_scale(heads: &[u8], para: usize) -> f32 {
+    match heads.get(para) {
+        Some(2) => H2_SCALE,
+        _ => 1.0,
+    }
+}
+
+/// ¿El párrafo abre un bloque keep-together? ([keep]).
+fn para_is_keep_open(words: &[Token]) -> bool {
+    words.len() == 1 && words[0].text == "[keep]"
+}
+/// ¿El párrafo cierra un bloque keep-together? ([endkeep], [/keep]).
+fn para_is_keep_close(words: &[Token]) -> bool {
+    words.len() == 1 && (words[0].text == "[endkeep]" || words[0].text == "[/keep]")
+}
+
+/// Extrae los marcadores keep-together (`[keep]` … `[endkeep]`) de la lista de párrafos:
+/// los quita (no se imprimen) y devuelve, alineado a los párrafos RESTANTES, el id de grupo
+/// keep de cada uno (`None` = fuera de keep). Los párrafos de un mismo grupo no deben
+/// partirse entre hojas (lo hace cumplir `decide_keep`). Anidamientos colapsan al grupo
+/// exterior (por profundidad). Un `[endkeep]` sin abrir se ignora.
+fn strip_keep_markers(paras: Vec<Vec<Token>>) -> (Vec<Vec<Token>>, Vec<Option<usize>>, Vec<u8>) {
+    let mut out: Vec<Vec<Token>> = Vec::with_capacity(paras.len());
+    let mut groups: Vec<Option<usize>> = Vec::with_capacity(paras.len());
+    let mut heads: Vec<u8> = Vec::with_capacity(paras.len());
+    let mut depth = 0usize;
+    let mut next_gid = 0usize;
+    let mut cur_g: Option<usize> = None;
+    for mut p in paras {
+        if para_is_keep_open(&p) {
+            if depth == 0 {
+                cur_g = Some(next_gid);
+                next_gid += 1;
+            }
+            depth += 1;
+            continue;
+        }
+        if para_is_keep_close(&p) {
+            if depth > 0 {
+                depth -= 1;
+                if depth == 0 {
+                    cur_g = None;
+                }
+            }
+            continue;
+        }
+        // Subtítulo: párrafo que ARRANCA con `[h2]`/`[h3]` (separado por espacio).
+        // El marcador se quita; el resto del párrafo va en negrita (la cara la resuelve
+        // el flujo normal) y `heads` registra el nivel: [h2] además escala (H2_SCALE).
+        let head = match p.first().map(|t| t.text.as_str()) {
+            Some("[h2]") => 2u8,
+            Some("[h3]") => 3u8,
+            _ => 0u8,
+        };
+        if head != 0 {
+            p.remove(0);
+            if p.is_empty() {
+                continue; // marcador sin texto: no imprime nada
+            }
+            p[0].space_before = false; // el hueco era del marcador
+            for t in &mut p {
+                t.style.bold = true;
+            }
+        }
+        heads.push(head);
+        groups.push(if depth > 0 { cur_g } else { None });
+        out.push(p);
+    }
+    // Keep-with-next implícito: un subtítulo nunca queda solo al pie — forma grupo keep
+    // con el párrafo SIGUIENTE (si ninguno trae ya grupo explícito; si el siguiente lo
+    // trae, el subtítulo se une a ese grupo).
+    for i in 0..out.len() {
+        if heads[i] != 0 && groups[i].is_none() {
+            if let Some(next) = groups.get(i + 1).copied() {
+                match next {
+                    Some(g) => groups[i] = Some(g),
+                    None => {
+                        groups[i] = Some(next_gid);
+                        groups[i + 1] = Some(next_gid);
+                        next_gid += 1;
+                    }
+                }
+            }
+        }
+    }
+    (out, groups, heads)
+}
+
+/// Comillas tipográficas por idioma: `"`→par doble y `'`→par simple/apóstrofo según
+/// contexto (apertura tras espacio o signo de apertura; cierre/apóstrofo en otro caso).
+/// `q` da los glifos (es/en “ ”, fr/it/pt « », de „ “). Heurística sin diccionario.
+fn smartify(s: &str, q: crate::hyphen::QuoteStyle) -> String {
     let chars: Vec<char> = s.chars().collect();
     let mut out = String::with_capacity(s.len());
     let mut prev = ' '; // el inicio cuenta como espacio → primera comilla = apertura
@@ -229,16 +409,16 @@ fn smartify(s: &str) -> String {
         match c {
             '"' => {
                 let opening = prev.is_whitespace() || matches!(prev, '(' | '[' | '{' | '¿' | '¡' | '\u{2014}' | '\u{2013}');
-                out.push(if opening { '\u{201C}' } else { '\u{201D}' }); // “ ”
+                out.push(if opening { q.open_double } else { q.close_double });
             }
             '\'' => {
                 let next = chars.get(i + 1).copied().unwrap_or(' ');
                 if prev.is_alphanumeric() && next.is_alphanumeric() {
-                    out.push('\u{2019}'); // apóstrofo: rock'n → rock’n
+                    out.push('\u{2019}'); // apóstrofo: rock'n → rock’n (siempre ’, no varía por idioma)
                 } else if prev.is_whitespace() || matches!(prev, '(' | '[' | '{') {
-                    out.push('\u{2018}'); // ‘ apertura
+                    out.push(q.open_single);
                 } else {
-                    out.push('\u{2019}'); // ’ cierre
+                    out.push(q.close_single);
                 }
             }
             _ => out.push(c),
@@ -342,9 +522,21 @@ struct SegLine {
 
 /// Envuelve los recursos caros de cosmic-text (escaneo de fuentes, caché de glifos)
 /// para reutilizarlos entre llamadas. Mantiene un `Buffer` scratch para medir/dibujar.
+/// Posición de superíndice/subíndice de un run: tamaño reducido (`SCRIPT_SCALE`) y
+/// baseline desplazada (arriba `SUPER_RISE` / abajo `SUB_DROP`). No cambia la face.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScriptPos {
+    #[default]
+    Normal,
+    Super,
+    Sub,
+}
+
 /// Estilo en línea de un tramo de texto. bold/italic eligen la FACE real del
-/// catálogo; underline/strike los dibuja el motor (líneas, no fuente).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+/// catálogo; underline/strike los dibuja el motor (líneas, no fuente). `color`,
+/// `highlight` y `script` (super/subíndice) son aditivos: default = comportamiento previo.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Deserialize)]
 pub struct RunStyle {
     #[serde(default)]
     pub bold: bool,
@@ -354,7 +546,25 @@ pub struct RunStyle {
     pub underline: bool,
     #[serde(default)]
     pub strike: bool,
+    /// Color de tinta del run (RGB). None = color del cuerpo.
+    #[serde(default)]
+    pub color: Option<[u8; 3]>,
+    /// Color de RESALTADO (marcador detrás del texto). None = sin resaltado.
+    #[serde(default)]
+    pub highlight: Option<[u8; 3]>,
+    /// Superíndice / subíndice.
+    #[serde(default)]
+    pub script: ScriptPos,
 }
+
+/// Escala de super/subíndices respecto al cuerpo.
+pub const SCRIPT_SCALE: f32 = 0.62;
+/// Subida de la baseline del superíndice (fracción del em del cuerpo).
+const SUPER_RISE: f32 = 0.36;
+/// Bajada de la baseline del subíndice (fracción del em del cuerpo).
+const SUB_DROP: f32 = 0.14;
+/// Escala del subtítulo `[h2]` (el `[h3]` va al tamaño del cuerpo, solo negrita).
+pub const H2_SCALE: f32 = 1.18;
 
 impl RunStyle {
     /// Índice de rol de FACE (0..3). Solo bold/italic afectan la face/medición;
@@ -402,11 +612,13 @@ impl FontCatalog {
         }
     }
 
-    /// Default del repo para tests/examples: `paged-rs/fonts/` vía CARGO_MANIFEST_DIR.
-    /// TODO: `paged-rs/fonts/` es una COPIA para tests; la fuente canónica vive en
-    /// `PlumAi/fonts/` (la que se empaqueta). Sincronizar si la fuente se actualiza.
+    /// Default del repo para tests/examples: `$PAGED_RS_FONTS` si está definido, si no
+    /// `paged-rs/fonts/` vía CARGO_MANIFEST_DIR. El env var permite apuntar a la carpeta
+    /// canónica empaquetada (o a otra fuente) sin recompilar ni tocar la COPIA de tests.
     pub fn repo_default() -> Self {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fonts");
+        let dir = std::env::var_os("PAGED_RS_FONTS")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../fonts"));
         Self::amazon_endure(&dir)
     }
 
@@ -418,6 +630,16 @@ impl FontCatalog {
             _ => &self.bold_italic,
         }
     }
+
+    /// Sustituye la ruta de un rol (usado para caer a la regular si una face falta).
+    fn set_role_path(&mut self, idx: usize, path: PathBuf) {
+        match idx {
+            0 => self.regular = path,
+            1 => self.bold = path,
+            2 => self.italic = path,
+            _ => self.bold_italic = path,
+        }
+    }
 }
 
 /// (weight, style) que fontdb parseó de cada face, por rol. Copy.
@@ -427,15 +649,72 @@ struct FaceRole {
     style: Style,
 }
 
+/// FxHash (algoritmo de rustc-hash): multiplicativo, sin DoS-resistance — válido aquí
+/// porque las claves son palabras del documento, no input adversarial de red. ~3-5× más
+/// rápido que SipHash en claves cortas; estas cachés reciben >1M lookups por paginación.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct FxHasher {
+    hash: u64,
+}
+
+impl FxHasher {
+    #[inline]
+    fn add(&mut self, word: u64) {
+        self.hash = (self.hash.rotate_left(5) ^ word).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+}
+
+impl std::hash::Hasher for FxHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.hash
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut chunks = bytes.chunks_exact(8);
+        for c in &mut chunks {
+            self.add(u64::from_le_bytes(c.try_into().unwrap()));
+        }
+        let rem = chunks.remainder();
+        if !rem.is_empty() {
+            let mut buf = [0u8; 8];
+            buf[..rem.len()].copy_from_slice(rem);
+            self.add(u64::from_le_bytes(buf));
+        }
+    }
+    #[inline]
+    fn write_u8(&mut self, v: u8) {
+        self.add(v as u64);
+    }
+    #[inline]
+    fn write_usize(&mut self, v: usize) {
+        self.add(v as u64);
+    }
+}
+
+pub(crate) type FxMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<FxHasher>>;
+
 pub struct Typesetter {
     font_system: FontSystem,
     swash: SwashCache,
     scratch: Buffer,
     space_w: f32,
-    /// Caché de medición anidada por rol de face → texto. underline/strike no entran (no
-    /// cambian ancho); el rol colapsa bold/italic. Anidado para mirar con `&str` (sin
-    /// alocar un String en cada acierto).
-    measure_cache: HashMap<usize, HashMap<String, f32>>,
+    /// Caché de medición por rol de face (índice directo 0..3) → texto. underline/strike
+    /// no entran (no cambian ancho); el rol colapsa bold/italic. Array para mirar con
+    /// `&str` sin hash del rol ni String en cada acierto.
+    measure_cache: [FxMap<String, f32>; 4],
+    /// Caché de guionado: (idioma, left_min, right_min) → palabra → offsets de corte.
+    /// Evita re-silabear la misma palabra (lookahead de viudas + overflow la repiten).
+    hyphen_cache: HashMap<(crate::hyphen::DocLang, usize, usize), FxMap<String, Vec<usize>>>,
+    /// Caché de `measure_styled`/`measure_run_at` (texto fuera del tamaño del cuerpo):
+    /// (tamaño.bits, flags, texto) → ancho. flags: bit0 italic (measure_styled, attrs sin
+    /// familia) | 4+face_index (measure_run_at, face real). Namespaces disjuntos.
+    styled_cache: FxMap<(u32, u8, String), f32>,
+    /// Caché de tokenización por capítulo: (hash, len texto, nº runs) → (paras, keep_group).
+    /// Tokenizar es puro parsing (no depende de métricas): solo invalida el contenido.
+    /// Arc para compartir sin pelear con el préstamo `&mut self` del flujo. Tope burdo:
+    /// al pasar de 64 entradas se vacía (libros reales: decenas de capítulos estables).
+    paras_cache: FxMap<(u64, usize, usize), std::sync::Arc<(Vec<Vec<Token>>, Vec<Option<usize>>, Vec<u8>)>>,
     /// Familia tipográfica (las 4 faces la comparten, name ID 16).
     family: String,
     /// weight+style por rol [regular, bold, italic, bold-italic].
@@ -443,6 +722,23 @@ pub struct Typesetter {
     /// Catálogo (rutas de las 4 faces) con el que se construyó. El backend PDF
     /// lo necesita para cargar las MISMAS fuentes que usamos para medir.
     catalog: FontCatalog,
+    /// Fuente de RESPALDO (fallback) para glifos que el catálogo no cubre (emoji, CJK…).
+    /// Vive en su PROPIO font-system aislado: añadirla al db primario haría que cosmic-text
+    /// pisara la fuente principal incluso en glifos cubiertos. `None` = sin respaldo (tofu).
+    fb: Option<FbSystem>,
+    /// Caché de cobertura de la PRIMARIA por carácter (glyph_id != 0). Evita re-shapear.
+    coverage: HashMap<char, bool>,
+}
+
+/// Sistema de fallback aislado: su propio `FontSystem`/`SwashCache`/buffer y el archivo
+/// con que se cargó (para no recargar si no cambia). Solo se usa para los glifos que la
+/// fuente principal no tiene; la principal nunca lo ve.
+struct FbSystem {
+    fs: FontSystem,
+    swash: SwashCache,
+    scratch: Buffer,
+    family: String,
+    path: std::path::PathBuf,
 }
 
 impl Typesetter {
@@ -451,10 +747,33 @@ impl Typesetter {
         Self::with_catalog(font_size, line_height, FontCatalog::repo_default())
     }
 
-    /// Constructor canónico: carga EXCLUSIVAMENTE las 4 faces del catálogo (ignora
-    /// las fuentes del sistema). Mapea cada archivo a su rol leyendo lo que fontdb
-    /// parseó (familia/weight/style), sin adivinar por nombre.
+    /// Constructor canónico (panica si falla la carga). Conveniencia sobre
+    /// `try_with_catalog`; úsalo cuando un fallo de fuentes deba abortar (tests/examples).
     pub fn with_catalog(font_size: f32, line_height: f32, catalog: FontCatalog) -> Self {
+        Self::try_with_catalog(font_size, line_height, catalog)
+            .unwrap_or_else(|e| panic!("Typesetter: {e}"))
+    }
+
+    /// Carga EXCLUSIVAMENTE las 4 faces del catálogo (ignora las del sistema). Mapea
+    /// cada archivo a su rol leyendo lo que fontdb parseó (familia/weight/style), sin
+    /// adivinar por nombre.
+    ///
+    /// Tolerancia a faces ausentes: la REGULAR es obligatoria (sin ella no hay con qué
+    /// medir); bold/italic/bold-italic que falten caen a la regular (peor estética, sin
+    /// pánico). Devuelve `Err` solo si la regular falta o no se puede parsear.
+    pub fn try_with_catalog(font_size: f32, line_height: f32, mut catalog: FontCatalog) -> Result<Self, String> {
+        // La regular ancla todo: si no existe, no hay fallback posible.
+        if !catalog.regular.exists() {
+            return Err(format!("falta la fuente regular: {}", catalog.regular.display()));
+        }
+        // Roles secundarios ausentes → caen a la regular (en medición y en el PDF).
+        for idx in 1..4 {
+            if !catalog.role_path(idx).exists() {
+                let reg = catalog.regular.clone();
+                catalog.set_role_path(idx, reg);
+            }
+        }
+
         // fontdb SOLO con nuestras 4 faces. Carga por archivo, en orden de rol.
         let catalog_for_pdf = catalog.clone();
         let mut db = fontdb::Database::new();
@@ -464,7 +783,7 @@ impl Typesetter {
             let path = catalog.role_path(idx);
             let before: Vec<fontdb::ID> = db.faces().map(|f| f.id).collect();
             db.load_font_file(path)
-                .unwrap_or_else(|e| panic!("no se pudo cargar la fuente {}: {e}", path.display()));
+                .map_err(|e| format!("no se pudo cargar la fuente {}: {e}", path.display()))?;
             // La face recién añadida (la que no estaba antes).
             if let Some(face) = db.faces().find(|f| !before.contains(&f.id)) {
                 roles[idx] = FaceRole { weight: face.weight, style: face.style };
@@ -488,20 +807,36 @@ impl Typesetter {
             swash: SwashCache::new(),
             scratch,
             space_w: 0.0,
-            measure_cache: HashMap::new(),
+            measure_cache: Default::default(),
+            hyphen_cache: HashMap::new(),
+            styled_cache: Default::default(),
+            paras_cache: Default::default(),
             family,
             roles,
             catalog: catalog_for_pdf,
+            fb: None,
+            coverage: HashMap::new(),
         };
         // Avance de un espacio ≈ ancho("a a") - ancho("aa") con la face regular.
         ts.space_w = (ts.raw_measure("a a", RunStyle::default())
             - ts.raw_measure("aa", RunStyle::default()))
         .max(0.0);
-        ts
+        Ok(ts)
     }
 
     pub fn metrics(&self) -> Metrics {
         self.scratch.metrics()
+    }
+
+    /// Ejecuta `f` con las métricas (font_size, line_height) cambiadas temporalmente,
+    /// restaurando las del cuerpo al volver. Para dibujar folios/ToC con tamaño propio
+    /// (medición + rasterización comparten estas métricas). No-op si ya coinciden.
+    pub fn with_metrics<R>(&mut self, font_size: f32, line_height: f32, f: impl FnOnce(&mut Self) -> R) -> R {
+        let saved = self.scratch.metrics();
+        self.ensure_metrics(font_size, line_height);
+        let r = f(self);
+        self.ensure_metrics(saved.font_size, saved.line_height);
+        r
     }
 
     /// Catálogo con el que se construyó. El backend PDF lo usa para cargar las
@@ -526,8 +861,137 @@ impl Typesetter {
             self.space_w = (self.raw_measure("a a", RunStyle::default())
                 - self.raw_measure("aa", RunStyle::default()))
             .max(0.0);
-            self.measure_cache.clear();
+            for m in &mut self.measure_cache { m.clear(); }
+            if let Some(fb) = self.fb.as_mut() {
+                fb.scratch.set_metrics(&mut fb.fs, Metrics::new(font_size, line_height));
+            }
         }
+    }
+
+    /// Define (o quita) la fuente de RESPALDO para glifos ausentes. La app la comparte por
+    /// documento (mismo archivo para PNG y PDF → alineados). Carga perezosa: si el `path` no
+    /// cambia, no recarga; si falla la carga, queda sin respaldo (sin pánico). `None` = quita.
+    pub fn set_fallback(&mut self, path: Option<&std::path::Path>) {
+        match path {
+            None => {
+                if self.fb.is_some() {
+                    self.fb = None;
+                    for m in &mut self.measure_cache { m.clear(); }
+                }
+            }
+            Some(p) => {
+                if self.fb.as_ref().map(|f| f.path.as_path()) == Some(p) {
+                    return; // ya cargado
+                }
+                let mut db = fontdb::Database::new();
+                if db.load_font_file(p).is_err() {
+                    return; // archivo inválido → seguimos sin respaldo
+                }
+                let family = match db.faces().next().and_then(|f| f.families.first().map(|(n, _)| n.clone())) {
+                    Some(f) => f,
+                    None => return,
+                };
+                let mut fs = FontSystem::new_with_locale_and_db("es".to_string(), db);
+                let m = self.scratch.metrics();
+                let mut scratch = Buffer::new(&mut fs, m);
+                scratch.set_size(&mut fs, None, None);
+                self.fb = Some(FbSystem { fs, swash: SwashCache::new(), scratch, family, path: p.to_path_buf() });
+                for m in &mut self.measure_cache { m.clear(); }
+            }
+        }
+    }
+
+    /// Ruta del archivo de respaldo activo (para que el backend PDF cargue el MISMO).
+    pub fn fallback_path(&self) -> Option<&std::path::Path> {
+        self.fb.as_ref().map(|f| f.path.as_path())
+    }
+
+    /// ¿La fuente PRIMARIA cubre este carácter? (glyph_id != 0 al shapear con la regular).
+    /// Cacheado. El espacio y los controles cuentan como cubiertos (no se sustituyen).
+    fn covers(&mut self, c: char) -> bool {
+        if c.is_whitespace() || c.is_control() {
+            return true;
+        }
+        if let Some(&v) = self.coverage.get(&c) {
+            return v;
+        }
+        let fam = self.family.clone();
+        let attrs = Attrs::new().family(Family::Name(&fam));
+        let mut tmp = [0u8; 4];
+        self.scratch.set_text(&mut self.font_system, c.encode_utf8(&mut tmp), attrs, Shaping::Advanced);
+        self.scratch.shape_until_scroll(&mut self.font_system, false);
+        let gid = self.scratch.layout_runs().next().and_then(|r| r.glyphs.first().map(|g| g.glyph_id)).unwrap_or(0);
+        let v = gid != 0;
+        self.coverage.insert(c, v);
+        v
+    }
+
+    /// Parte un texto en tramos consecutivos por cobertura: `(tramo, es_fallback)`. Sin
+    /// respaldo configurado devuelve un único tramo primario (camino rápido habitual).
+    fn coverage_runs(&mut self, s: &str) -> Vec<(String, bool)> {
+        if self.fb.is_none() {
+            return vec![(s.to_string(), false)];
+        }
+        let mut runs: Vec<(String, bool)> = Vec::new();
+        for c in s.chars() {
+            let fb = !self.covers(c);
+            match runs.last_mut() {
+                Some((buf, last_fb)) if *last_fb == fb => buf.push(c),
+                _ => runs.push((c.to_string(), fb)),
+            }
+        }
+        if runs.is_empty() {
+            runs.push((String::new(), false));
+        }
+        runs
+    }
+
+    /// Mide un tramo con la fuente de RESPALDO (su propio font-system, tamaño del cuerpo).
+    fn fb_measure(&mut self, s: &str) -> f32 {
+        let fb = match self.fb.as_mut() {
+            Some(f) => f,
+            None => return 0.0,
+        };
+        let fam = fb.family.clone();
+        let attrs = Attrs::new().family(Family::Name(&fam));
+        fb.scratch.set_text(&mut fb.fs, s, attrs, Shaping::Advanced);
+        fb.scratch.shape_until_scroll(&mut fb.fs, false);
+        fb.scratch.layout_runs().next().map(|r| r.line_w).unwrap_or(0.0)
+    }
+
+    /// Mide una palabra que puede mezclar primaria + respaldo: suma el ancho de cada tramo
+    /// con su font-system. (El kerning entre tramos —fronteras de script— se ignora.)
+    fn measure_with_fallback(&mut self, word: &str, style: RunStyle) -> f32 {
+        let runs = self.coverage_runs(word);
+        if runs.len() == 1 && !runs[0].1 {
+            return self.raw_measure(word, style);
+        }
+        let mut sum = 0.0;
+        for (piece, fb) in runs {
+            sum += if fb { self.fb_measure(&piece) } else { self.raw_measure(&piece, style) };
+        }
+        sum
+    }
+
+    /// Para el backend PDF: parte un texto en tramos `(texto, dx, es_fallback)` donde `dx` es
+    /// el desplazamiento x desde el inicio (medido con el font-system de cada tramo, igual que
+    /// el PNG). Sin respaldo configurado devuelve un único tramo primario en dx=0.
+    pub fn pdf_coverage_runs(&mut self, text: &str, style: RunStyle) -> Vec<(String, f32, bool)> {
+        if self.fb.is_none() {
+            return vec![(text.to_string(), 0.0, false)];
+        }
+        let runs = self.coverage_runs(text);
+        if runs.len() == 1 && !runs[0].1 {
+            return vec![(text.to_string(), 0.0, false)];
+        }
+        let mut out = Vec::with_capacity(runs.len());
+        let mut dx = 0.0;
+        for (piece, fb) in runs {
+            let w = if fb { self.fb_measure(&piece) } else { self.raw_measure(&piece, style) };
+            out.push((piece, dx, fb));
+            dx += w;
+        }
+        out
     }
 
     /// Attrs de la face del rol (bold/italic). Clona la familia a un local para no
@@ -553,48 +1017,114 @@ impl Typesetter {
     }
 
     fn measure(&mut self, word: &str, style: RunStyle) -> f32 {
+        prof::MEASURE_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let fi = style.face_index();
-        if let Some(w) = self.measure_cache.get(&fi).and_then(|m| m.get(word)) {
+        if let Some(w) = self.measure_cache[fi].get(word) {
             return *w;
         }
-        let w = self.raw_measure(word, style);
-        self.measure_cache.entry(fi).or_default().insert(word.to_string(), w);
+        prof::MEASURE_MISSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let t = std::time::Instant::now();
+        let w = if self.fb.is_some() {
+            self.measure_with_fallback(word, style)
+        } else {
+            self.raw_measure(word, style)
+        };
+        prof::MEASURE_MISS_NS.fetch_add(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+        self.measure_cache[fi].insert(word.to_string(), w);
         w
     }
 
+    /// Offsets de corte de guion de una palabra, CACHEADOS por (idioma, mins). Devuelve
+    /// una copia (Vec corto) para no atar el préstamo de `self` durante el bucle de
+    /// medición. Misma salida que `hyphen::break_offsets`.
+    fn break_offsets(&mut self, word: &str, lang: crate::hyphen::DocLang, left_min: usize, right_min: usize) -> Vec<usize> {
+        prof::HYPH_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let key = (lang, left_min, right_min);
+        if let Some(offs) = self.hyphen_cache.get(&key).and_then(|m| m.get(word)) {
+            return offs.clone();
+        }
+        prof::HYPH_MISSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let offs = crate::hyphen::break_offsets(word, lang, left_min, right_min);
+        self.hyphen_cache.entry(key).or_default().insert(word.to_string(), offs.clone());
+        offs
+    }
+
     /// Rasteriza una palabra en `buf` (RGBA opaco) con su esquina sup-izq en (x, y),
-    /// usando la face del estilo (bold/italic).
+    /// usando la face del estilo (bold/italic). Si hay respaldo y la palabra mezcla glifos
+    /// cubiertos/ausentes, dibuja cada tramo con su font-system (mismo archivo que el PDF).
     fn draw_word(&mut self, buf: &mut Canvas, word: &str, x: f32, y: f32, color: Color, style: RunStyle) {
+        if self.fb.is_none() {
+            self.draw_run_primary(buf, word, x, y, color, style);
+            return;
+        }
+        let runs = self.coverage_runs(word);
+        if runs.len() == 1 && !runs[0].1 {
+            self.draw_run_primary(buf, word, x, y, color, style);
+            return;
+        }
+        let mut cx = x;
+        for (piece, fb) in runs {
+            if fb {
+                self.draw_run_fb(buf, &piece, cx, y, color);
+                cx += self.fb_measure(&piece);
+            } else {
+                self.draw_run_primary(buf, &piece, cx, y, color, style);
+                cx += self.raw_measure(&piece, style);
+            }
+        }
+    }
+
+    /// Rasteriza un tramo con la fuente PRIMARIA (face del estilo).
+    fn draw_run_primary(&mut self, buf: &mut Canvas, word: &str, x: f32, y: f32, color: Color, style: RunStyle) {
         let fam = self.family.clone();
         let attrs = self.face_attrs(style, &fam);
-        self.scratch
-            .set_text(&mut self.font_system, word, attrs, Shaping::Advanced);
-        self.scratch
-            .shape_until_scroll(&mut self.font_system, false);
+        self.scratch.set_text(&mut self.font_system, word, attrs, Shaping::Advanced);
+        self.scratch.shape_until_scroll(&mut self.font_system, false);
+        let (ox, oy) = (x.round() as i32, y.round() as i32);
+        self.scratch.draw(&mut self.font_system, &mut self.swash, color, |gx, gy, gw, gh, c| {
+            let cov = c.a();
+            if cov == 0 {
+                return;
+            }
+            for dy in 0..gh as i32 {
+                for dx in 0..gw as i32 {
+                    buf.blend(ox + gx + dx, oy + gy + dy, c.r(), c.g(), c.b(), cov);
+                }
+            }
+        });
+    }
 
-        let ox = x.round() as i32;
-        let oy = y.round() as i32;
-        self.scratch.draw(
-            &mut self.font_system,
-            &mut self.swash,
-            color,
-            |gx, gy, gw, gh, c| {
-                let cov = c.a();
-                if cov == 0 {
-                    return;
+    /// Rasteriza un tramo con la fuente de RESPALDO (su font-system aislado).
+    fn draw_run_fb(&mut self, buf: &mut Canvas, word: &str, x: f32, y: f32, color: Color) {
+        let fb = match self.fb.as_mut() {
+            Some(f) => f,
+            None => return,
+        };
+        let fam = fb.family.clone();
+        let attrs = Attrs::new().family(Family::Name(&fam));
+        fb.scratch.set_text(&mut fb.fs, word, attrs, Shaping::Advanced);
+        fb.scratch.shape_until_scroll(&mut fb.fs, false);
+        let (ox, oy) = (x.round() as i32, y.round() as i32);
+        fb.scratch.draw(&mut fb.fs, &mut fb.swash, color, |gx, gy, gw, gh, c| {
+            let cov = c.a();
+            if cov == 0 {
+                return;
+            }
+            for dy in 0..gh as i32 {
+                for dx in 0..gw as i32 {
+                    buf.blend(ox + gx + dx, oy + gy + dy, c.r(), c.g(), c.b(), cov);
                 }
-                for dy in 0..gh as i32 {
-                    for dx in 0..gw as i32 {
-                        buf.blend(ox + gx + dx, oy + gy + dy, c.r(), c.g(), c.b(), cov);
-                    }
-                }
-            },
-        );
+            }
+        });
     }
 
     /// Mide texto a un tamaño/estilo dado SIN tocar la caché del cuerpo (guarda/restaura
     /// las métricas). Para rótulos de apertura y versalitas.
     pub fn measure_styled(&mut self, text: &str, font_size: f32, italic: bool) -> f32 {
+        let key = (font_size.to_bits(), italic as u8, text.to_string());
+        if let Some(w) = self.styled_cache.get(&key) {
+            return *w;
+        }
         let saved = self.scratch.metrics();
         self.scratch
             .set_metrics(&mut self.font_system, Metrics::new(font_size, font_size * 1.25));
@@ -603,7 +1133,64 @@ impl Typesetter {
         self.scratch.shape_until_scroll(&mut self.font_system, false);
         let w = self.scratch.layout_runs().next().map(|r| r.line_w).unwrap_or(0.0);
         self.scratch.set_metrics(&mut self.font_system, saved); // restaura métricas del cuerpo
+        self.styled_cache.insert(key, w);
         w
+    }
+
+    /// Mide un run a un tamaño arbitrario con su FACE real (bold/italic del catálogo).
+    /// Para super/subíndices y subtítulos escalados. Cacheado (namespace 4+face).
+    pub fn measure_run_at(&mut self, text: &str, font_size: f32, style: RunStyle) -> f32 {
+        let key = (font_size.to_bits(), 4 + style.face_index() as u8, text.to_string());
+        if let Some(w) = self.styled_cache.get(&key) {
+            return *w;
+        }
+        let saved = self.scratch.metrics();
+        self.scratch
+            .set_metrics(&mut self.font_system, Metrics::new(font_size, font_size * 1.25));
+        let fam = self.family.clone();
+        let attrs = self.face_attrs(style, &fam);
+        self.scratch.set_text(&mut self.font_system, text, attrs, Shaping::Advanced);
+        self.scratch.shape_until_scroll(&mut self.font_system, false);
+        let w = self.scratch.layout_runs().next().map(|r| r.line_w).unwrap_or(0.0);
+        self.scratch.set_metrics(&mut self.font_system, saved);
+        self.styled_cache.insert(key, w);
+        w
+    }
+
+    /// Dibuja un run a tamaño arbitrario con su FACE real (bold/italic), esquina sup-izq
+    /// en (x, y). Para super/subíndices y subtítulos escalados (PNG).
+    pub fn draw_run_at(
+        &mut self,
+        buf: &mut Canvas,
+        text: &str,
+        x_left: f32,
+        y_top: f32,
+        font_size: f32,
+        style: RunStyle,
+        rgb: (u8, u8, u8),
+    ) {
+        let saved = self.scratch.metrics();
+        self.scratch
+            .set_metrics(&mut self.font_system, Metrics::new(font_size, font_size * 1.25));
+        let fam = self.family.clone();
+        let attrs = self.face_attrs(style, &fam);
+        self.scratch.set_text(&mut self.font_system, text, attrs, Shaping::Advanced);
+        self.scratch.shape_until_scroll(&mut self.font_system, false);
+        let color = Color::rgb(rgb.0, rgb.1, rgb.2);
+        let ox = x_left.round() as i32;
+        let oy = y_top.round() as i32;
+        self.scratch.draw(&mut self.font_system, &mut self.swash, color, |gx, gy, gw, gh, c| {
+            let cov = c.a();
+            if cov == 0 {
+                return;
+            }
+            for dy in 0..gh as i32 {
+                for dx in 0..gw as i32 {
+                    buf.blend(ox + gx + dx, oy + gy + dy, c.r(), c.g(), c.b(), cov);
+                }
+            }
+        });
+        self.scratch.set_metrics(&mut self.font_system, saved);
     }
 
     /// Dibuja una línea de texto a tamaño/estilo dado, con su esquina sup-izq en (x,y).
@@ -715,6 +1302,7 @@ impl Typesetter {
         chapter_start_recto: bool,
         number_start: i32,
     ) -> Vec<PageLayout> {
+        let flow_t = std::time::Instant::now();
         self.ensure_metrics(page.font_size, page.line_height);
         // Backstop anti-bucle (no es límite de producto): un libro real de ~70k
         // palabras ronda las 300 páginas; 2000 cubre épicos largos con holgura.
@@ -728,7 +1316,7 @@ impl Typesetter {
             // intercaladas en ci>0). Cada una avanza la hoja física y la paridad.
             for (si, sp) in specials.iter().enumerate() {
                 if sp.before_chapter == ci {
-                    push_special(&mut pages, &mut physical, si, sp.force_recto, number_start);
+                    push_special(&mut pages, &mut physical, si, sp.force_recto, sp.page_span.max(1), number_start);
                 }
             }
             // Blank si el capítulo arranca en recto pero la hoja actual es verso.
@@ -739,11 +1327,14 @@ impl Typesetter {
             {
                 pages.push(PageLayout {
                     placements: Vec::new(),
+                    rules: Vec::new(),
+            scene_images: Vec::new(),
                     has_image: false,
                     chapter_index: ci,
                     is_chapter_start: false,
                     is_blank: true,
                     special: None,
+                    special_ofs: 0,
                     bottom_gap: 0.0,
                 });
                 physical += 1;
@@ -751,15 +1342,50 @@ impl Typesetter {
 
             // Runs si los hay (estilos en línea); si no, texto plano (compat).
             // Comillas tipográficas: pre-transforma el texto antes de tokenizar.
-            let paras: Vec<Vec<Token>> = if chap.runs.is_empty() {
-                let text = if cfg.smart_quotes { smartify(&chap.text) } else { chap.text.clone() };
-                plain_to_paras(&text)
-            } else if cfg.smart_quotes {
-                let runs: Vec<StyledRun> = chap.runs.iter().map(|r| StyledRun { text: smartify(&r.text), style: r.style }).collect();
-                runs_to_paras(&runs)
-            } else {
-                runs_to_paras(&chap.runs)
+            let quotes = chap.lang.quotes();
+            let tok_t = std::time::Instant::now();
+            // Clave de la caché de tokenización: contenido + flags que afectan al parsing.
+            let cache_key = {
+                use std::hash::{Hash, Hasher};
+                let mut h = FxHasher::default();
+                chap.text.hash(&mut h);
+                for r in &chap.runs {
+                    r.text.hash(&mut h);
+                    r.style.hash(&mut h); // estilo COMPLETO (color/highlight/script incluidos)
+                }
+                cfg.smart_quotes.hash(&mut h);
+                chap.lang.hash(&mut h); // las comillas tipográficas dependen del idioma
+                (h.finish(), chap.text.len(), chap.runs.len())
             };
+            let entry = match self.paras_cache.get(&cache_key) {
+                Some(e) => e.clone(),
+                None => {
+                    let paras: Vec<Vec<Token>> = if chap.runs.is_empty() {
+                        if cfg.smart_quotes {
+                            plain_to_paras(&smartify(&chap.text, quotes))
+                        } else {
+                            plain_to_paras(&chap.text) // sin clonar el texto completo
+                        }
+                    } else if cfg.smart_quotes {
+                        let runs: Vec<StyledRun> = chap.runs.iter().map(|r| StyledRun { text: smartify(&r.text, quotes), style: r.style }).collect();
+                        runs_to_paras(&runs)
+                    } else {
+                        runs_to_paras(&chap.runs)
+                    };
+                    // Extrae los marcadores keep-together y subtítulos: `keep_group[i]` =
+                    // grupo del párrafo `i` (None = libre); `heads[i]` = nivel de subtítulo
+                    // (0 normal, 2 `[h2]`, 3 `[h3]`). Los marcadores se quitan.
+                    let (paras, keep_group, heads) = strip_keep_markers(paras);
+                    let rc = std::sync::Arc::new((paras, keep_group, heads));
+                    if self.paras_cache.len() >= 64 {
+                        self.paras_cache.clear();
+                    }
+                    self.paras_cache.insert(cache_key, rc.clone());
+                    rc
+                }
+            };
+            let (paras, keep_group, heads) = (&entry.0, &entry.1, &entry.2);
+            prof::TOK_NS.fetch_add(tok_t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
             let hyph = if cfg.hyphenate { Some(chap.lang) } else { None };
 
             let mut cur = Cur { para: 0, word: 0, off: 0 };
@@ -814,8 +1440,18 @@ impl Typesetter {
                     .take()
                     .filter(|(scur, sconsec, ..)| *scur == cur && *sconsec == consec);
                 let (lines, end_cur, end_consec) = match reuse {
-                    Some((_, _, l, ec, ecc)) => (l, ec, ecc),
-                    None => self.fill_page(page, &holes, &paras, cur, cfg, hyph, body_top_pg, body_bottom, consec, scaps, split, recto, scene),
+                    Some((_, _, l, ec, ecc)) => {
+                        prof::REUSE_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        (l, ec, ecc)
+                    }
+                    None => {
+                        prof::REUSE_MISSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let t = std::time::Instant::now();
+                        let r = self.fill_page(page, &holes, &paras, cur, cfg, hyph, body_top_pg, body_bottom, consec, scaps, split, recto, scene, body_top, is_first_page && chap.capital_hole.is_some(), heads);
+                        prof::FILL_NS.fetch_add(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+                        prof::FILL_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        r
+                    }
                 };
 
                 // Huecos de la hoja siguiente (para el lookahead de viudas/huérfanas).
@@ -832,44 +1468,51 @@ impl Typesetter {
                 let next_split = inserts.iter().any(|i| i.page == np && i.columns);
                 // Paridad de la hoja SIGUIENTE para el lookahead de viudas/huérfanas.
                 let next_recto = crate::folio::page_is_recto(np - 1, number_start);
-                let (keep, lookahead) = self.decide_keep(&lines, &paras, cfg, hyph, &next_holes, page, body_top, body_bottom, end_consec, end_cur, next_split, next_recto, scene);
-                // El lookahead se compuso desde (end_cur, end_consec): clave para reusarlo.
-                pending_lookahead = lookahead.map(|(l, ec, ecc)| (end_cur, end_consec, l, ec, ecc));
+                let keep_t = std::time::Instant::now();
+                let (keep, lookahead) = self.decide_keep(&lines, &paras, cfg, hyph, &next_holes, page, body_top, body_bottom, end_consec, end_cur, next_split, next_recto, scene, keep_group, heads);
+                prof::KEEP_NS.fetch_add(keep_t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+                // El lookahead ya viene con el cursor desde el que se compuso (clave de reuse).
+                pending_lookahead = lookahead;
 
-                let kept = &lines[..keep];
-                let mut placements = Vec::new();
-                for l in kept {
-                    placements.extend(l.placements.iter().cloned());
+                // Cursor/racha de la hoja siguiente, ANTES de consumir `lines`.
+                if keep < lines.len() {
+                    cur = lines[keep].start;
+                    consec = lines[..keep].iter().rev().take_while(|l| l.ends_hyphen).count();
+                } else {
+                    cur = end_cur;
+                    consec = end_consec;
                 }
-                let bottom_gap = match kept.last() {
+                let bottom_gap = match lines[..keep].last() {
                     Some(l) => (body_bottom - (l.y + page.line_height)).max(0.0),
                     None => body_bottom - body_top_pg,
                 };
+                // MUEVE los placements (nada de clonar ~300 Strings por hoja).
+                let mut placements = Vec::new();
+                let mut rules = Vec::new();
+                let mut scene_images = Vec::new();
+                let mut lines = lines;
+                for l in lines.drain(..keep) {
+                    placements.extend(l.placements);
+                    if let Some(r) = l.rule {
+                        rules.push(r);
+                    }
+                    if let Some(si) = l.scene_image {
+                        scene_images.push(si);
+                    }
+                }
                 pages.push(PageLayout {
                     placements,
+                    rules,
+                    scene_images,
                     has_image: page_has_insert,
                     chapter_index: ci,
                     is_chapter_start: first_of_chapter,
                     is_blank: false,
                     special: None,
+                    special_ofs: 0,
                     bottom_gap,
                 });
                 first_of_chapter = false;
-
-                if keep < lines.len() {
-                    cur = lines[keep].start;
-                    consec = 0;
-                    for l in kept.iter().rev() {
-                        if l.ends_hyphen {
-                            consec += 1;
-                        } else {
-                            break;
-                        }
-                    }
-                } else {
-                    cur = end_cur;
-                    consec = end_consec;
-                }
 
                 physical += 1;
                 if cur.para >= paras.len() || physical > MAX_PAGES {
@@ -884,9 +1527,10 @@ impl Typesetter {
         let nch = chapters.len();
         for (si, sp) in specials.iter().enumerate() {
             if sp.before_chapter >= nch && physical <= MAX_PAGES {
-                push_special(&mut pages, &mut physical, si, sp.force_recto, number_start);
+                push_special(&mut pages, &mut physical, si, sp.force_recto, sp.page_span.max(1), number_start);
             }
         }
+        prof::FLOW_NS.fetch_add(flow_t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
         pages
     }
 
@@ -909,16 +1553,23 @@ impl Typesetter {
         split_columns: bool,
         recto: bool,
         scene: &SceneBreakConfig,
+        grid_origin: f32,
+        has_capital: bool,
+        heads: &[u8],
     ) -> (Vec<LineInfo>, Cur, usize) {
         let left = page.body_left(recto);
         let right = page.body_right(recto);
         let lh = page.line_height;
         let min_seg = page.font_size;
         let para_gap = cfg.para_gap;
+        // Rejilla de base: engancha la grilla a `grid_origin` (el body_top REGULAR, igual en
+        // todas las hojas) para que las líneas coincidan entre páginas enfrentadas.
+        let grid = cfg.baseline_grid;
+        let snap = |y: f32| if grid { snap_to_grid(y, grid_origin, lh) } else { y };
 
         let mut lines: Vec<LineInfo> = Vec::new();
         let mut cur = start;
-        let mut y = body_top;
+        let mut y = snap(body_top);
         let mut bh: Vec<Rectf> = Vec::new(); // scratch de huecos de la banda
 
         loop {
@@ -926,10 +1577,24 @@ impl Typesetter {
                 break;
             }
             let words = &paras[cur.para];
+            // Salto de página forzado: [pagebreak], [pb], <pagebreak>
+            if cur.word == 0 && cur.off == 0 && para_is_page_break(words) {
+                if !lines.is_empty() {
+                    break;
+                } else {
+                    cur.para += 1;
+                    cur.word = 0;
+                    cur.off = 0;
+                    consec = 0;
+                    continue;
+                }
+            }
             // Separador de escena: párrafo que es solo separadores → ornamento/espacio
             // centrado (al inicio del párrafo). No se maqueta como texto literal.
             if scene.style != SceneStyle::None && cur.word == 0 && cur.off == 0 && para_is_scene_break(words) {
-                let need = scene.space_before + lh + scene.space_after;
+                // Alto de la banda del separador: la viñeta usa su propio alto; el resto, lh.
+                let band = if scene.style == SceneStyle::Image { scene.image_h.max(1.0) } else { lh };
+                let need = scene.space_before + band + scene.space_after;
                 if !lines.is_empty() && y + need > body_bottom + 0.5 {
                     break; // no entra: empuja el corte a la hoja siguiente
                 }
@@ -938,9 +1603,19 @@ impl Typesetter {
                     let w = self.measure_text(&scene.glyph);
                     let x = left + ((right - left) - w) / 2.0;
                     let placements = self.layout_line_at(&scene.glyph, x, y);
-                    lines.push(LineInfo { placements, start: cur, para_index: cur.para, is_para_last: true, ends_hyphen: false, y });
+                    lines.push(LineInfo { placements, start: cur, para_index: cur.para, is_para_last: true, ends_hyphen: false, y, rule: None, scene_image: None });
+                } else if scene.style == SceneStyle::Line {
+                    // Filete fino centrado en la banda de la línea (mismo trazo que el rótulo).
+                    let rw = (right - left) * scene.rule_width_frac.clamp(0.0, 1.0);
+                    let rule = Rectf { x: left + ((right - left) - rw) / 2.0, y: y + lh * 0.5, w: rw, h: 1.6 };
+                    lines.push(LineInfo { placements: Vec::new(), start: cur, para_index: cur.para, is_para_last: true, ends_hyphen: false, y, rule: Some(rule), scene_image: None });
+                } else if scene.style == SceneStyle::Image {
+                    // Banda para la viñeta (ancho = cuerpo, alto = image_h). El render centra
+                    // la imagen real dentro, a escala. Si no hay imagen, queda el aire.
+                    let band_rect = Rectf { x: left, y, w: right - left, h: band };
+                    lines.push(LineInfo { placements: Vec::new(), start: cur, para_index: cur.para, is_para_last: true, ends_hyphen: false, y, rule: None, scene_image: Some(band_rect) });
                 }
-                y += lh + scene.space_after;
+                y = snap(y + band + scene.space_after);
                 cur.para += 1;
                 cur.word = 0;
                 cur.off = 0;
@@ -951,7 +1626,7 @@ impl Typesetter {
                 cur.para += 1;
                 cur.word = 0;
                 cur.off = 0;
-                y += para_gap;
+                y = snap(y + para_gap);
                 continue;
             }
             if y + lh > body_bottom + 0.5 {
@@ -981,18 +1656,37 @@ impl Typesetter {
                     }
                 }
                 let mut col_l =
-                    self.fill_span(paras, &mut cur, lseg, y, yb, cfg, hyph, &mut consec, lh, para_gap);
+                    self.fill_span(paras, &mut cur, lseg, y, yb, cfg, hyph, &mut consec, lh, para_gap, heads);
                 lines.append(&mut col_l);
+                if cur.para < paras.len() && cur.word == 0 && cur.off == 0 && para_is_page_break(&paras[cur.para]) {
+                    break;
+                }
                 let mut col_r =
-                    self.fill_span(paras, &mut cur, rseg, y, yb, cfg, hyph, &mut consec, lh, para_gap);
+                    self.fill_span(paras, &mut cur, rseg, y, yb, cfg, hyph, &mut consec, lh, para_gap, heads);
                 lines.append(&mut col_r);
+                if cur.para < paras.len() && cur.word == 0 && cur.off == 0 && para_is_page_break(&paras[cur.para]) {
+                    break;
+                }
                 y = yb;
+                continue;
+            }
+
+            // Salto de columna en modo INTERRUMPIDO (sin 2 columnas): no tiene efecto, se
+            // ignora (no se imprime el marcador). Solo actúa dentro de `fill_span`.
+            if cur.word == 0 && cur.off == 0 && para_is_column_break(words) {
+                cur.para += 1;
+                cur.word = 0;
+                cur.off = 0;
                 continue;
             }
 
             // Sangría de primera línea: la 1ª línea de un párrafo (word==0, off==0) arranca
             // + adentro, si queda ancho útil. Solo en modo interrumpido.
-            if cfg.indent > 0.0 && cur.word == 0 && cur.off == 0 {
+            // EXCEPCIÓN: la 1ª línea del capítulo cuando hay LETRA CAPITAL no se sangra — el
+            // hueco de la capital ya empuja el texto a su derecha; sumarle la sangría dejaría
+            // la palabra muy lejos de la capital (el texto debe pegarse a la capital).
+            let capital_line = has_capital && cur.para == 0 && cur.word == 0 && cur.off == 0;
+            if cfg.indent > 0.0 && cur.word == 0 && cur.off == 0 && !capital_line {
                 if let Some(s0) = segs.first_mut() {
                     if s0.end - s0.start - cfg.indent >= min_seg {
                         s0.start += cfg.indent;
@@ -1005,8 +1699,9 @@ impl Typesetter {
             let allow_hyphen = hyph.is_some() && consec < cfg.max_consec_hyphen;
             // Versalitas solo en la PRIMERA línea del primer párrafo (tras la capital).
             let band_scaps = if cur.para == 0 && cur.word == 0 && cur.off == 0 { scaps } else { None };
+            let pscale = head_scale(heads, cur.para);
             let (placements, ends_hyphen) =
-                self.fill_band(words, &mut cur, &segs, y, cfg, hyph, allow_hyphen, band_scaps);
+                self.fill_band(words, &mut cur, &segs, y, cfg, hyph, allow_hyphen, band_scaps, right - left, pscale);
             if !placements.is_empty() {
                 let is_last = cur.word >= words.len();
                 lines.push(LineInfo {
@@ -1016,6 +1711,8 @@ impl Typesetter {
                     is_para_last: is_last,
                     ends_hyphen,
                     y,
+                    rule: None,
+                    scene_image: None,
                 });
                 consec = if ends_hyphen { consec + 1 } else { 0 };
             }
@@ -1039,6 +1736,7 @@ impl Typesetter {
         consec: &mut usize,
         lh: f32,
         para_gap: f32,
+        heads: &[u8],
     ) -> Vec<LineInfo> {
         let mut lines = Vec::new();
         let mut y = y_top;
@@ -1047,6 +1745,20 @@ impl Typesetter {
                 break;
             }
             let words = &paras[cur.para];
+            if cur.word == 0 && cur.off == 0 && para_is_page_break(words) {
+                break;
+            }
+            // Salto de columna: cierra esta columna (el llamador pasa a la siguiente). Si cae
+            // al inicio de la columna (sin contenido aún), se ignora (no encadena saltos).
+            if cur.word == 0 && cur.off == 0 && para_is_column_break(words) {
+                if lines.is_empty() {
+                    cur.para += 1;
+                    cur.word = 0;
+                    cur.off = 0;
+                    continue;
+                }
+                break;
+            }
             if cur.word >= words.len() {
                 cur.para += 1;
                 cur.word = 0;
@@ -1059,8 +1771,9 @@ impl Typesetter {
             }
             let line_start = *cur;
             let allow_hyphen = hyph.is_some() && *consec < cfg.max_consec_hyphen;
+            let pscale = head_scale(heads, cur.para);
             let (placements, ends_hyphen) =
-                self.fill_band(words, cur, &[seg], y, cfg, hyph, allow_hyphen, None);
+                self.fill_band(words, cur, &[seg], y, cfg, hyph, allow_hyphen, None, seg.end - seg.start, pscale);
             if !placements.is_empty() {
                 let is_last = cur.word >= words.len();
                 lines.push(LineInfo {
@@ -1070,6 +1783,8 @@ impl Typesetter {
                     is_para_last: is_last,
                     ends_hyphen,
                     y,
+                    rule: None,
+                    scene_image: None,
                 });
                 *consec = if ends_hyphen { *consec + 1 } else { 0 };
             }
@@ -1092,6 +1807,8 @@ impl Typesetter {
         hyph: Option<crate::hyphen::DocLang>,
         allow_hyphen: bool,
         scaps: Option<crate::opening::ScapsScope>,
+        full_width: f32,
+        para_scale: f32,
     ) -> (Vec<Placement>, bool) {
         use crate::opening::{ScapsScope, SCAPS_SCALE};
         let mut out: Vec<Placement> = Vec::new();
@@ -1120,8 +1837,14 @@ impl Typesetter {
                     Some(ScapsScope::Word) => first_token,
                     _ => false,
                 };
+                let script = style.script;
                 let tw = if sc {
                     self.measure_styled(&tok.to_uppercase(), body_fs * SCAPS_SCALE, false)
+                } else if para_scale != 1.0 {
+                    // Subtítulo escalado ([h2]): face real (negrita) al tamaño escalado.
+                    self.measure_run_at(tok, body_fs * para_scale, style)
+                } else if script != ScriptPos::Normal {
+                    self.measure_run_at(tok, body_fs * SCRIPT_SCALE, style)
                 } else {
                     self.measure(tok, style)
                 };
@@ -1132,10 +1855,23 @@ impl Typesetter {
                     let wx = curx + space_w;
                     let mut p = Placement::word(tok.to_string(), wx, y);
                     p.style = style;
-                    p.space_before = token.space_before;
+                    // Una CONTINUACIÓN (cur.off>0: resto de palabra guionada/cortada) nunca
+                    // lleva espacio: el hueco pertenece solo a la 1ª pieza del token.
+                    p.space_before = token.space_before && cur.off == 0;
                     if sc {
                         p.upper = true;
                         p.scale = SCAPS_SCALE;
+                    } else if para_scale != 1.0 {
+                        p.scale = para_scale;
+                    } else if script != ScriptPos::Normal {
+                        p.scale = SCRIPT_SCALE;
+                        // Baseline desplazada, HORNEADA en y: PNG y PDF alinean baselines
+                        // de texto escalado contra el cuerpo, así que mover y mueve la base.
+                        p.y += match script {
+                            ScriptPos::Super => -SUPER_RISE * body_fs,
+                            ScriptPos::Sub => SUB_DROP * body_fs,
+                            ScriptPos::Normal => 0.0,
+                        };
                     }
                     out.push(p);
                     curx = wx + tw;
@@ -1147,20 +1883,25 @@ impl Typesetter {
                     continue;
                 }
 
-                // No cabe: intentar partir por guion (nunca en versalitas).
+                // No cabe: intentar partir por guion (nunca en versalitas, super/sub ni
+                // subtítulos escalados: sus medidas van por otra caché y son tramos cortos).
                 let avail = seg.end - (curx + space_w);
                 let is_last_word = cur.word + 1 == words.len();
                 let mut hyphenated = false;
-                if allow_hyphen && !is_last_word && !sc {
+                if allow_hyphen && !is_last_word && !sc && script == ScriptPos::Normal && para_scale == 1.0 {
                     if let Some(lang) = hyph {
-                        let offs = crate::hyphen::break_offsets(word, lang, cfg.left_min, cfg.right_min);
+                        let offs = self.break_offsets(word, lang, cfg.left_min, cfg.right_min);
                         let mut best: Option<usize> = None;
+                        // Offsets ascendentes ⇒ ancho del prefijo monótono creciente: en cuanto
+                        // uno no cabe, ninguno mayor cabe → cortar (mismo `best`, mitad de medidas).
                         for &b in &offs {
                             if b <= cur.off {
                                 continue;
                             }
                             if self.measure(&word[cur.off..b], style) + hyphen_w <= avail + 0.5 {
                                 best = Some(b);
+                            } else {
+                                break;
                             }
                         }
                         if let Some(b) = best {
@@ -1170,7 +1911,7 @@ impl Typesetter {
                             let mut p = Placement::word(piece, wx, y);
                             p.soft_hyphen = true;
                             p.style = style;
-                            p.space_before = token.space_before;
+                            p.space_before = token.space_before && cur.off == 0;
                             out.push(p);
                             curx = wx + pw;
                             cur.off = b;
@@ -1186,21 +1927,60 @@ impl Typesetter {
                     break;
                 }
                 if first {
-                    if is_last_seg {
-                        let mut p = Placement::word(tok.to_string(), seg.start, y);
-                        p.style = style;
-                        p.space_before = token.space_before;
-                        if sc {
-                            p.upper = true;
-                            p.scale = SCAPS_SCALE;
+                    // La palabra no entra en ESTE segmento (es la 1ª, así que el renglón está
+                    // vacío). #16: solo si tampoco entra en una LÍNEA COMPLETA (URL gigante) la
+                    // partimos por carácter como último recurso; si cabe en una línea llena se
+                    // deja para la línea siguiente ENTERA (no se orfanizan trozos por culpa de
+                    // un segmento estrecho de hueco/inserto). Versalitas no se parten.
+                    let fits_full_line = tw <= full_width + 0.5;
+                    if is_last_seg && !sc && !fits_full_line {
+                        let avail_full = seg.end - seg.start;
+                        let rest = &word[cur.off..];
+                        let mut last_fit: Option<usize> = None;
+                        for (i, _) in rest.char_indices().skip(1) {
+                            let cut = cur.off + i;
+                            if self.measure(&word[cur.off..cut], style) <= avail_full + 0.5 {
+                                last_fit = Some(cut);
+                            } else {
+                                break;
+                            }
                         }
-                        out.push(p);
-                        curx = seg.start + tw;
-                        cur.word += 1;
-                        cur.off = 0;
-                        first_token = false;
-                        seg_ends_hyphen = false;
+                        // Si ni 1 carácter cabe (columna minúscula), parte igual tras el 1º.
+                        let bnd = last_fit.unwrap_or_else(|| {
+                            cur.off + rest.char_indices().nth(1).map(|(i, _)| i).unwrap_or(rest.len())
+                        });
+                        if bnd > cur.off && bnd < word.len() {
+                            let piece = word[cur.off..bnd].to_string();
+                            let pw = self.measure(&piece, style);
+                            let mut p = Placement::word(piece, seg.start, y);
+                            p.style = style;
+                            if para_scale != 1.0 {
+                                p.scale = para_scale; // mide full-size (conservador), dibuja escalado
+                            }
+                            p.space_before = token.space_before && cur.off == 0;
+                            out.push(p);
+                            curx = seg.start + pw;
+                            cur.off = bnd;
+                            first_token = false;
+                            seg_ends_hyphen = false;
+                        } else {
+                            // No se pudo partir: colócala entera (desborda) para garantizar avance.
+                            let mut p = Placement::word(tok.to_string(), seg.start, y);
+                            p.style = style;
+                            if para_scale != 1.0 {
+                                p.scale = para_scale;
+                            }
+                            p.space_before = token.space_before && cur.off == 0;
+                            out.push(p);
+                            curx = seg.start + tw;
+                            cur.word += 1;
+                            cur.off = 0;
+                            first_token = false;
+                            seg_ends_hyphen = false;
+                        }
                     }
+                    // Si cabe en una línea completa, no se coloca aquí: se termina el renglón y
+                    // la palabra fluye entera a la línea siguiente.
                     break;
                 } else {
                     break;
@@ -1220,10 +2000,57 @@ impl Typesetter {
             }
         }
 
+        // Puntuación colgante / márgenes ópticos: ANTES de justificar (el cuelgue derecho
+        // ajusta `natural_right` para que la justificación empuje la puntuación fuera).
+        if cfg.hanging_punct {
+            self.apply_hanging(&mut out, &mut seglines, cfg.justify);
+        }
         if cfg.justify {
             Self::justify_seglines(&mut out, &seglines);
         }
         (out, band_ends_hyphen)
+    }
+
+    /// Aplica márgenes ópticos a los renglones de una banda. IZQUIERDA: si el primer token
+    /// abre con puntuación, se desplaza solo ese token hacia afuera (su cuerpo queda en el
+    /// margen, la puntuación cuelga). DERECHA (solo justificado): se descuenta el ancho de
+    /// la puntuación de cierre de `natural_right` → al justificar, esa puntuación sobresale.
+    /// No toca versalitas (`upper`).
+    fn apply_hanging(&mut self, out: &mut [Placement], seglines: &mut [SegLine], justify: bool) {
+        for sl in seglines.iter_mut() {
+            if sl.count == 0 {
+                continue;
+            }
+            // Cuelgue izquierdo.
+            let first = &out[sl.start_idx];
+            if !first.upper {
+                if let Some(c) = first.text.chars().next() {
+                    if hangs_left(c) {
+                        let lw = self.measure(&c.to_string(), first.style);
+                        out[sl.start_idx].x -= lw;
+                    }
+                }
+            }
+            // Cuelgue derecho (necesita justificación para alinear el borde).
+            if justify && !sl.ends_paragraph {
+                let last = &out[sl.start_idx + sl.count - 1];
+                if !last.upper {
+                    let trail: String = last
+                        .text
+                        .chars()
+                        .rev()
+                        .take_while(|&c| hangs_right(c))
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect();
+                    if !trail.is_empty() {
+                        let rw = self.measure(&trail, last.style);
+                        sl.natural_right = (sl.natural_right - rw).max(0.0);
+                    }
+                }
+            }
+        }
     }
 
     /// Decide cuántas líneas conservar para evitar viudas/huérfanas y que la hoja no
@@ -1244,21 +2071,38 @@ impl Typesetter {
         next_split: bool,
         next_recto: bool,
         scene: &SceneBreakConfig,
-    ) -> (usize, Option<(Vec<LineInfo>, Cur, usize)>) {
-        // Si el lookahead llega a componer la hoja siguiente, lo devolvemos para que el
-        // bucle principal lo reutilice como composición real de esa hoja (evita el ~2×).
-        let mut lookahead: Option<(Vec<LineInfo>, Cur, usize)> = None;
+        keep_group: &[Option<usize>],
+        heads: &[u8],
+    ) -> (usize, Option<(Cur, usize, Vec<LineInfo>, Cur, usize)>) {
+        // Si el lookahead llega a componer la hoja siguiente, lo devolvemos CON el cursor
+        // desde el que se compuso para que el bucle principal lo reutilice como composición
+        // real de esa hoja (evita el ~2×). Orden de reglas: guion y huérfana primero (son
+        // baratas y mueven el cursor); la viuda al final, con el lookahead compuesto desde
+        // el cursor YA ajustado — así el reuse no se invalida en las hojas con empuje.
+        let mut lookahead: Option<(Cur, usize, Vec<LineInfo>, Cur, usize)> = None;
         let mut keep = lines.len();
         if keep <= 1 {
             return (keep, lookahead);
         }
-        let last = &lines[keep - 1];
-        let para_spans = !last.is_para_last; // el párrafo continúa en la hoja siguiente
 
+        // 1) Nunca terminar una hoja en guion (UN empuje; si la línea expuesta también
+        // acaba en guion se tolera, igual que siempre — sin cascada).
+        if keep > 1 && lines[keep - 1].ends_hyphen {
+            keep -= 1;
+            prof::PUSH_HYPH1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        let keep_post_hyphen = keep;
+
+        // Racha de guiones al pie de las primeras `k` líneas (consec de la hoja siguiente).
+        let streak = |k: usize| lines[..k].iter().rev().take_while(|l| l.ends_hyphen).count();
+
+        // 2) Huérfana / 3) viuda sobre el corte REAL (post-guion).
+        let last = &lines[keep - 1];
+        let para_spans = !last.is_para_last; // el párrafo continúa más allá del corte
         if para_spans && cfg.widow_orphan_min >= 2 {
             let bpara = last.para_index;
             let mut a = 0usize; // líneas de bpara al final de ESTA hoja
-            for l in lines.iter().rev() {
+            for l in lines[..keep].iter().rev() {
                 if l.para_index == bpara {
                     a += 1;
                 } else {
@@ -1268,10 +2112,17 @@ impl Typesetter {
             if a == 1 {
                 // Huérfana: 1ª línea del párrafo sola al pie => empújala.
                 keep -= 1;
+                prof::PUSH_ORPHAN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             } else {
-                // Lookahead: ¿cuántas líneas de bpara abren la hoja siguiente?
+                // Lookahead: ¿cuántas líneas de bpara abren la hoja siguiente? Se compone
+                // desde el cursor que la hoja siguiente usará de verdad.
+                let (next_cur, next_consec) = if keep < lines.len() {
+                    (lines[keep].start, streak(keep))
+                } else {
+                    (end_cur, end_consec)
+                };
                 let (next_lines, next_end_cur, next_end_consec) = self.fill_page(
-                    page, next_holes, paras, end_cur, cfg, hyph, body_top, body_bottom, end_consec, None, next_split, next_recto, scene,
+                    page, next_holes, paras, next_cur, cfg, hyph, body_top, body_bottom, next_consec, None, next_split, next_recto, scene, body_top, false, heads,
                 );
                 let mut b = 0usize;
                 for l in &next_lines {
@@ -1282,16 +2133,50 @@ impl Typesetter {
                     }
                 }
                 if b == 1 && keep > 1 {
-                    // Viuda: la hoja siguiente abriría con la última línea sola => baja una.
+                    // Viuda: la hoja siguiente abriría con la última línea sola => baja una
+                    // (el lookahead queda obsoleto: el filtro de reuse lo descarta por cursor).
                     keep -= 1;
+                    prof::PUSH_WIDOW.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
-                lookahead = Some((next_lines, next_end_cur, next_end_consec));
+                lookahead = Some((next_cur, next_consec, next_lines, next_end_cur, next_end_consec));
             }
         }
 
-        // Nunca terminar una hoja en guion.
-        if keep > 1 && lines[keep - 1].ends_hyphen {
+        // Re-aplica la regla del guion SOLO si la viuda/huérfana movió el corte y expuso
+        // otra línea con guion (mismo alcance que el orden original: un empuje por regla).
+        if keep < keep_post_hyphen && keep > 1 && lines[keep - 1].ends_hyphen {
             keep -= 1;
+            prof::PUSH_HYPH2.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+
+        // Keep-together: si el corte parte un grupo keep (el último renglón conservado está
+        // en un grupo que CONTINÚA en la hoja siguiente), baja el grupo entero a la próxima
+        // hoja — salvo que arranque al tope de esta hoja (más alto que una hoja: no hay forma
+        // de mantenerlo junto, se permite partir). `keep_group` indexa por párrafo.
+        let group_of_para = |p: usize| -> Option<usize> { keep_group.get(p).copied().flatten() };
+        let group_of_line = |li: usize| -> Option<usize> { group_of_para(lines[li].para_index) };
+        // Párrafo con el que ARRANCA la hoja siguiente: el primer renglón empujado si el
+        // corte fue por viuda/guion; si se conserva todo lo que cupo, el cursor de fin.
+        let next_para = if keep < lines.len() {
+            Some(lines[keep].para_index)
+        } else if end_cur.para < paras.len() {
+            Some(end_cur.para)
+        } else {
+            None
+        };
+        if !keep_group.is_empty() && keep >= 1 {
+            if let (Some(g), Some(np)) = (group_of_line(keep - 1), next_para) {
+                if group_of_para(np) == Some(g) {
+                    // Primer renglón de este grupo en ESTA hoja.
+                    let mut s = keep - 1;
+                    while s > 0 && group_of_line(s - 1) == Some(g) {
+                        s -= 1;
+                    }
+                    if s > 0 {
+                        keep = s;
+                    }
+                }
+            }
         }
         (keep, lookahead)
     }
@@ -1411,32 +2296,60 @@ impl Typesetter {
     /// Pinta los `placements` con un color dado (p.ej. los folios). Respeta versalitas
     /// (upper + scale): se dibujan en mayúsculas a tamaño reducido sobre la misma baseline.
     pub fn paint_color(&mut self, buf: &mut Canvas, placements: &[Placement], rgb: (u8, u8, u8)) {
-        let ink = Color::rgb(rgb.0, rgb.1, rgb.2);
         let body_fs = self.scratch.metrics().font_size;
-        // Clonamos para no chocar con el &mut self del draw.
-        let items: Vec<(String, f32, f32, bool, f32, RunStyle)> = placements
-            .iter()
-            .map(|p| (p.text.clone(), p.x, p.y, p.upper, p.scale, p.style))
-            .collect();
+        // Clonamos para no chocar con el &mut self del draw. El ancho (`w`) solo se mide
+        // si el placement lo necesita (resaltado / underline / strike).
+        let mut items: Vec<(String, f32, f32, bool, f32, RunStyle, f32)> = Vec::with_capacity(placements.len());
+        for p in placements {
+            let scaled = (p.scale - 1.0).abs() > 0.001;
+            let needs_w = p.style.highlight.is_some() || (!p.upper && !scaled && (p.style.underline || p.style.strike));
+            let w = if !needs_w {
+                0.0
+            } else if scaled || p.upper {
+                self.measure_run_at(&p.text, body_fs * p.scale, p.style)
+            } else {
+                self.measure(&p.text, p.style)
+            };
+            items.push((p.text.clone(), p.x, p.y, p.upper, p.scale, p.style, w));
+        }
         let thick = (body_fs / 14.0).max(1.0);
-        for (t, x, y, upper, scale, style) in items {
-            if upper || (scale - 1.0).abs() > 0.001 {
+        // Resaltado: puente entre palabras contiguas con el MISMO color en la misma línea
+        // (cubre el espacio entre ellas, como un marcador real).
+        let mut hl_prev: Option<(f32, f32, [u8; 3])> = None; // (fin x, y, color)
+        for (t, x, y, upper, scale, style, w) in items {
+            if let Some(hl) = style.highlight {
+                let x0 = match hl_prev {
+                    Some((px, py, pc)) if pc == hl && (py - y).abs() < 0.5 && px < x => px,
+                    _ => x - 1.0,
+                };
+                buf.fill_rect(x0, y, (x + w + 1.0) - x0, body_fs * 1.3, hl[0], hl[1], hl[2]);
+                hl_prev = Some((x + w + 1.0, y, hl));
+            } else {
+                hl_prev = None;
+            }
+            let col = style.color.map(|c| (c[0], c[1], c[2])).unwrap_or(rgb);
+            let ink = Color::rgb(col.0, col.1, col.2);
+            if upper {
                 // Versalitas (folios/apertura): regular, sin underline/strike.
-                let text = if upper { t.to_uppercase() } else { t };
+                let text = t.to_uppercase();
                 let size = body_fs * scale;
                 // Alinear baseline con el cuerpo: bajar por la diferencia de ascendente.
                 let y_adj = y + 0.8 * (body_fs - size);
-                self.draw_styled(buf, &text, x, y_adj, size, false, rgb);
+                self.draw_styled(buf, &text, x, y_adj, size, false, col);
+            } else if (scale - 1.0).abs() > 0.001 {
+                // Super/subíndices y subtítulos escalados: face REAL del run (negrita…).
+                let size = body_fs * scale;
+                let y_adj = y + 0.8 * (body_fs - size);
+                self.draw_run_at(buf, &t, x, y_adj, size, style, col);
             } else {
                 self.draw_word(buf, &t, x, y, ink, style);
                 // underline/strike: líneas dibujadas por el motor (no son fuente).
                 if style.underline || style.strike {
-                    let w = self.measure(&t, style);
                     if style.underline {
-                        buf.fill_rect(x, y + body_fs, w, thick, rgb.0, rgb.1, rgb.2);
+                        buf.fill_rect(x, y + body_fs, w, thick, col.0, col.1, col.2);
                     }
                     if style.strike {
-                        buf.fill_rect(x, y + body_fs * 0.62, w, thick, rgb.0, rgb.1, rgb.2);
+                        buf.fill_rect(x, y + body_fs * 0.62, w, thick, col.0, col.1, col.2);
                     }
                 }
             }
@@ -1699,5 +2612,47 @@ impl Canvas {
             let hy = y1 + head * (ang + da).sin();
             self.line_blend(x1, y1, hx, hy, c);
         }
+    }
+}
+
+/// Contadores de perfilado del motor (atómicos, costo ~despreciable). `report()` los
+/// vuelca y `reset()` los limpia. Los usa `examples/bench_paginate` para atribuir el
+/// tiempo de `paginate` a sus fases sin herramientas externas.
+pub mod prof {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    pub static MEASURE_CALLS: AtomicU64 = AtomicU64::new(0);
+    pub static MEASURE_MISSES: AtomicU64 = AtomicU64::new(0);
+    pub static MEASURE_MISS_NS: AtomicU64 = AtomicU64::new(0);
+    pub static HYPH_CALLS: AtomicU64 = AtomicU64::new(0);
+    pub static HYPH_MISSES: AtomicU64 = AtomicU64::new(0);
+    pub static FILL_NS: AtomicU64 = AtomicU64::new(0);
+    pub static FILL_CALLS: AtomicU64 = AtomicU64::new(0);
+    pub static KEEP_NS: AtomicU64 = AtomicU64::new(0);
+    pub static REUSE_HITS: AtomicU64 = AtomicU64::new(0);
+    pub static REUSE_MISSES: AtomicU64 = AtomicU64::new(0);
+    pub static TOK_NS: AtomicU64 = AtomicU64::new(0);
+    pub static PUSH_HYPH1: AtomicU64 = AtomicU64::new(0);
+    pub static PUSH_ORPHAN: AtomicU64 = AtomicU64::new(0);
+    pub static PUSH_WIDOW: AtomicU64 = AtomicU64::new(0);
+    pub static PUSH_HYPH2: AtomicU64 = AtomicU64::new(0);
+    pub static FLOW_NS: AtomicU64 = AtomicU64::new(0);
+
+    pub fn reset() {
+        for c in [&MEASURE_CALLS, &MEASURE_MISSES, &MEASURE_MISS_NS, &HYPH_CALLS, &HYPH_MISSES, &FILL_NS, &FILL_CALLS, &KEEP_NS, &REUSE_HITS, &REUSE_MISSES, &TOK_NS, &FLOW_NS, &PUSH_HYPH1, &PUSH_ORPHAN, &PUSH_WIDOW, &PUSH_HYPH2] {
+            c.store(0, Relaxed);
+        }
+    }
+
+    pub fn report() -> String {
+        let ms = |c: &AtomicU64| c.load(Relaxed) as f64 / 1e6;
+        format!(
+            "flow {:.1}ms | tok {:.1}ms | fill {:.1}ms ({} hojas compuestas) | keep-lookahead {:.1}ms (reuse {}/{}) | measure {} calls, {} miss ({:.1}ms en shaping) | hyph {} calls, {} miss | push h1 {} orf {} viu {} h2 {}",
+            ms(&FLOW_NS), ms(&TOK_NS), ms(&FILL_NS), FILL_CALLS.load(Relaxed),
+            ms(&KEEP_NS), REUSE_HITS.load(Relaxed), REUSE_MISSES.load(Relaxed),
+            MEASURE_CALLS.load(Relaxed), MEASURE_MISSES.load(Relaxed), ms(&MEASURE_MISS_NS),
+            HYPH_CALLS.load(Relaxed), HYPH_MISSES.load(Relaxed),
+            PUSH_HYPH1.load(Relaxed), PUSH_ORPHAN.load(Relaxed), PUSH_WIDOW.load(Relaxed), PUSH_HYPH2.load(Relaxed),
+        )
     }
 }

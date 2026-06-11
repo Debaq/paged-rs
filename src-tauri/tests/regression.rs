@@ -21,13 +21,13 @@ fn page() -> PageConfig {
     PageConfig { width: 620.0, height: 820.0, margin: 56.0, font_size: 18.0, line_height: 26.0, margins: Default::default() }
 }
 fn cfg(hyphenate: bool) -> FlowConfig {
-    FlowConfig { justify: true, hyphenate, left_min: 2, right_min: 3, max_consec_hyphen: 2, widow_orphan_min: 2, indent: 0.0, para_gap: 11.7, smart_quotes: false }
+    FlowConfig { justify: true, hyphenate, left_min: 2, right_min: 3, max_consec_hyphen: 2, widow_orphan_min: 2, indent: 0.0, para_gap: 11.7, smart_quotes: false, hanging_punct: false, baseline_grid: false }
 }
 fn no_frame() -> FrameSpec {
     FrameSpec { style: FrameStyle::None, offset: 0.0, thin: 1.5, thick: 4.0, sep: 3.0, thick_outside: true, bracket_len: 40.0, color: [0, 0, 0] }
 }
 fn box_spec(pos: u8, w: f32, h: f32) -> ImageSpec {
-    ImageSpec { mode: ImageMode::Box, position: pos, w, h, pad_x: 0.0, pad_y: 0.0, gutter: Gutter::uniform(12.0), frame: no_frame(), caption_side: CaptionSide::None, object_fit: ObjectFit::Fill }
+    ImageSpec { mode: ImageMode::Box, position: pos, w, h, pad_x: 0.0, pad_y: 0.0, gutter: Gutter::uniform(12.0), frame: no_frame(), caption_side: CaptionSide::None, object_fit: ObjectFit::Fill, stack_dir: Default::default(), stack_gap: 16.0 }
 }
 fn chapter(text: &str) -> ChapterFlow {
     ChapterFlow { text: text.to_string(), lang: DocLang::Es, first_page_body_top: page().printable_top(), capital_hole: None, scaps: None, runs: vec![] }
@@ -225,4 +225,19 @@ fn continuity_across_mirrored_margins() {
     assert!(pages.len() >= 2, "se necesitan ≥2 hojas (recto→verso) para el test");
     // El ancho de caja cambia entre recto y verso, pero el flujo no pierde texto.
     assert_eq!(reconstruct(&pages), source(&text), "continuidad rota al espejar márgenes entre páginas");
+}
+
+#[test]
+fn scene_image_emits_band() {
+    use paged_rs::engine::{SceneBreakConfig, SceneStyle};
+    let mut ts = Typesetter::new(18.0, 26.0);
+    let p = page();
+    let scene = SceneBreakConfig { style: SceneStyle::Image, glyph: String::new(), space_before: 8.0, space_after: 8.0, rule_width_frac: 0.30, image_h: 40.0, image_src: String::new() };
+    let text = format!("{BODY}\n\n***\n\n{BODY}");
+    let pages = ts.flow_document(&p, &[], cfg(true), p.printable_top(), p.printable_bottom(), &[chapter(&text)], &[], &scene, false, 1);
+    // El separador con imagen deja una banda (rect) para que el render dibuje la viñeta.
+    let bands: usize = pages.iter().map(|pg| pg.scene_images.len()).sum();
+    assert_eq!(bands, 1, "un '***' con style=image debe emitir una banda de viñeta");
+    // El '***' NO queda como texto: el cuerpo reconstruido es el de los dos párrafos, sin separador.
+    assert_eq!(reconstruct(&pages), source(&format!("{BODY}\n\n{BODY}")), "el '***' no se maqueta como texto");
 }

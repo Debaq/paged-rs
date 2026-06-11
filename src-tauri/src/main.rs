@@ -79,6 +79,17 @@ fn downscale_max(w: u32, h: u32, rgba: Vec<u8>, maxd: u32) -> (u32, u32, Vec<u8>
     (nw, nh, out)
 }
 
+/// Resuelve el basename de la fuente de respaldo a una ruta bajo la raíz del proyecto
+/// (mismo criterio que las imágenes: solo basename, sin traversal). Vacío = `None`.
+fn fallback_path(name: &str) -> Option<std::path::PathBuf> {
+    let n = name.trim();
+    if n.is_empty() {
+        return None;
+    }
+    let base = n.rsplit(['/', '\\']).next().unwrap_or(n);
+    Some(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(base))
+}
+
 /// Lado máximo para PREVIEW.
 const PREVIEW_MAXDIM: u32 = 1000;
 
@@ -150,10 +161,34 @@ struct RenderReq {
     /// NUEVO (aditivo): separador de escena (***/--- → ornamento/espacio). Default None.
     #[serde(default)]
     scene_break: SceneBreakConfig,
+    /// NUEVO (aditivo): impresión — color de papel (crema) + marcas de imprenta (sangrado,
+    /// corte, registro, barras, slug). Default = papel blanco, sin marcas. Las marcas solo
+    /// afectan al PDF (agrandan la hoja); el papel afecta PNG y PDF.
+    #[serde(default)]
+    print: render::PrintConfig,
+    /// NUEVO (aditivo): folio decorado — viñeta (una por arco) detrás del número de página.
+    #[serde(default)]
+    folio_ornaments: Vec<FolioOrnamentReq>,
     /// Calidad de imágenes para el PDF: "preview" (reducidas ~1000px, PDF ligero) o
     /// "final" (originales a resolución completa). Solo afecta el buffer, no la geometría.
     #[serde(default = "default_quality")]
     quality: String,
+    /// NUEVO (aditivo): metadatos del PDF (título/autor(es)/asunto/keywords/idioma).
+    /// Default = todo vacío (solo se fija el productor "paged-rs"). Solo afecta al PDF.
+    #[serde(default)]
+    meta: render::DocMeta,
+    /// NUEVO (aditivo): puntuación colgante / márgenes ópticos. Default false.
+    #[serde(default)]
+    hanging_punct: bool,
+    /// NUEVO (aditivo): rejilla de base (baselines enganchadas a grilla de line_height).
+    /// Default false.
+    #[serde(default)]
+    baseline_grid: bool,
+    /// NUEVO (aditivo): fuente de RESPALDO (fallback) para glifos que el catálogo no cubre
+    /// (emoji, CJK…). Basename de un archivo bajo la raíz del proyecto (como `image_src`).
+    /// Vacío = sin respaldo (glifo ausente = tofu). El MISMO archivo alinea PNG y PDF.
+    #[serde(default)]
+    fallback_src: String,
 }
 
 fn default_quality() -> String {
@@ -184,6 +219,17 @@ struct InsertReq {
 struct PageOverrideReq {
     page: usize,
     no_folio: bool,
+}
+
+/// Folio decorado por arco (contrato JSON): viñeta + tamaño en página. Se asocia al arco
+/// por `group_label` (vacío = fallback para arcos sin etiqueta).
+#[derive(Deserialize)]
+struct FolioOrnamentReq {
+    #[serde(default)]
+    group_label: String,
+    image_src: String,
+    width: f32,
+    height: f32,
 }
 
 /// Config de silueta normalizada (independiente de legacy vs inserts). La silueta es
@@ -368,10 +414,39 @@ fn build_running_inputs<'a>(running: &[RunningInsert], cache: &'a HashMap<String
         .collect()
 }
 
+/// Viñeta del separador de escena (`SceneStyle::Image`): decodifica `scene_break.image_src`
+/// a una `SceneImage` OWNED (RGBA premultiplicado). `None` si no hay imagen. No usa el
+/// caché (es una sola imagen pequeña por documento).
+fn scene_image_of(req: &RenderReq) -> Result<Option<render::SceneImage>, String> {
+    let src = req.scene_break.image_src.trim();
+    if src.is_empty() {
+        return Ok(None);
+    }
+    let (w, h, rgba) = decode_png(src)?;
+    Ok(Some(render::SceneImage { rgba, w, h }))
+}
+
+/// Decodifica los folios decorados (uno por arco) a `FolioOrnament` OWNED. Vacío = folio normal.
+fn folio_ornaments_of(req: &RenderReq) -> Result<Vec<render::FolioOrnament>, String> {
+    req.folio_ornaments
+        .iter()
+        .map(|o| {
+            let (w, h, rgba) = decode_png(&o.image_src)?;
+            Ok(render::FolioOrnament {
+                group_label: o.group_label.clone(),
+                image: render::SceneImage { rgba, w, h },
+                width: o.width,
+                height: o.height,
+            })
+        })
+        .collect()
+}
+
 /// Resuelve la geometría, fluye el texto en N hojas y devuelve un PNG por hoja.
 #[tauri::command]
 fn render_document(state: State<AppState>, req: RenderReq) -> Result<DocResponse, String> {
     let mut ts = state.ts.lock().map_err(|_| "lock envenenado".to_string())?;
+    ts.set_fallback(fallback_path(&req.fallback_src).as_deref());
     let mut cache = state.png_cache.lock().map_err(|_| "lock png".to_string())?;
 
     let items = normalize_items(&req, true); // PNG: compat legacy (contrato viejo)
@@ -395,6 +470,8 @@ fn render_document(state: State<AppState>, req: RenderReq) -> Result<DocResponse
         para_spacing_em: req.para_spacing_em,
         smart_quotes: req.smart_quotes,
         scene_break: req.scene_break.clone(),
+        print: req.print.clone(),
+        scene_image: scene_image_of(&req)?, folio_ornaments: folio_ornaments_of(&req)?,
     };
 
     let pages = render::render_document(
@@ -444,6 +521,7 @@ struct PdfResponse {
 #[tauri::command]
 fn render_pdf(state: State<AppState>, req: RenderReq) -> Result<PdfResponse, String> {
     let mut ts = state.ts.lock().map_err(|_| "lock envenenado".to_string())?;
+    ts.set_fallback(fallback_path(&req.fallback_src).as_deref());
     let mut cache = state.png_cache.lock().map_err(|_| "lock png".to_string())?;
 
     let preview = req.quality != "final"; // default y cualquier valor != final → preview
@@ -458,9 +536,9 @@ fn render_pdf(state: State<AppState>, req: RenderReq) -> Result<PdfResponse, Str
     let overrides: Vec<PageOverride> =
         req.page_overrides.iter().map(|o| PageOverride { page: o.page, no_folio: o.no_folio }).collect();
 
-    let opts = RenderOpts { justify: req.justify, hyphenate: req.hyphenate, widows: req.widows, debug: req.debug, paragraph_indent: req.paragraph_indent, para_spacing_em: req.para_spacing_em, smart_quotes: req.smart_quotes, scene_break: req.scene_break.clone() };
+    let opts = RenderOpts { justify: req.justify, hyphenate: req.hyphenate, widows: req.widows, debug: req.debug, paragraph_indent: req.paragraph_indent, para_spacing_em: req.para_spacing_em, smart_quotes: req.smart_quotes, scene_break: req.scene_break.clone(), print: req.print.clone(), scene_image: scene_image_of(&req)?, folio_ornaments: folio_ornaments_of(&req)?, hanging_punct: req.hanging_punct, baseline_grid: req.baseline_grid };
 
-    let bytes = render::render_document_pdf(&mut ts, &req.page, &opts, &req.chapters, &req.folio, &req.opening, &special_inputs, &insert_inputs, &overrides, &running_inputs)?;
+    let bytes = render::render_document_pdf(&mut ts, &req.page, &opts, &req.chapters, &req.folio, &req.opening, &special_inputs, &insert_inputs, &overrides, &running_inputs, &req.meta)?;
 
     // Cuenta de hojas barata (mismo layout) para que el frontend dimensione el visor.
     let pages = render::paginate(&mut ts, &req.page, &opts, &req.chapters, &req.folio, &req.opening, &special_inputs, &insert_inputs)
@@ -490,13 +568,14 @@ struct SpanDto {
 #[tauri::command]
 fn paginate_doc(state: State<AppState>, req: RenderReq) -> Result<Vec<SpanDto>, String> {
     let mut ts = state.ts.lock().map_err(|_| "lock envenenado".to_string())?;
+    ts.set_fallback(fallback_path(&req.fallback_src).as_deref());
     let mut cache = state.png_cache.lock().map_err(|_| "lock png".to_string())?;
     let preview = req.quality != "final";
     let items = normalize_items(&req, false);
     ensure_cache(&mut cache, &items, preview)?;
     let insert_inputs = build_inputs(&items, &cache, preview);
     let special_inputs = build_special_inputs(&req.specials, &cache, preview);
-    let opts = RenderOpts { justify: req.justify, hyphenate: req.hyphenate, widows: req.widows, debug: req.debug, paragraph_indent: req.paragraph_indent, para_spacing_em: req.para_spacing_em, smart_quotes: req.smart_quotes, scene_break: req.scene_break.clone() };
+    let opts = RenderOpts { justify: req.justify, hyphenate: req.hyphenate, widows: req.widows, debug: req.debug, paragraph_indent: req.paragraph_indent, para_spacing_em: req.para_spacing_em, smart_quotes: req.smart_quotes, scene_break: req.scene_break.clone(), print: req.print.clone(), scene_image: scene_image_of(&req)?, folio_ornaments: folio_ornaments_of(&req)?, hanging_punct: req.hanging_punct, baseline_grid: req.baseline_grid };
     let spans = render::paginate(&mut ts, &req.page, &opts, &req.chapters, &req.folio, &req.opening, &special_inputs, &insert_inputs)
         .into_iter()
         .map(|s| SpanDto { chapter_index: s.chapter_index, start_number: s.start_number, page_count: s.page_count })
@@ -510,12 +589,13 @@ fn paginate_doc(state: State<AppState>, req: RenderReq) -> Result<Vec<SpanDto>, 
 #[tauri::command]
 fn render_chapter(state: State<AppState>, req: RenderReq, start_number: i32) -> Result<PdfResponse, String> {
     let mut ts = state.ts.lock().map_err(|_| "lock envenenado".to_string())?;
+    ts.set_fallback(fallback_path(&req.fallback_src).as_deref());
     let mut cache = state.png_cache.lock().map_err(|_| "lock png".to_string())?;
     let preview = req.quality != "final";
     let items = normalize_items(&req, false);
     ensure_cache(&mut cache, &items, preview)?;
     let insert_inputs = build_inputs(&items, &cache, preview);
-    let opts = RenderOpts { justify: req.justify, hyphenate: req.hyphenate, widows: req.widows, debug: req.debug, paragraph_indent: req.paragraph_indent, para_spacing_em: req.para_spacing_em, smart_quotes: req.smart_quotes, scene_break: req.scene_break.clone() };
+    let opts = RenderOpts { justify: req.justify, hyphenate: req.hyphenate, widows: req.widows, debug: req.debug, paragraph_indent: req.paragraph_indent, para_spacing_em: req.para_spacing_em, smart_quotes: req.smart_quotes, scene_break: req.scene_break.clone(), print: req.print.clone(), scene_image: scene_image_of(&req)?, folio_ornaments: folio_ornaments_of(&req)?, hanging_punct: req.hanging_punct, baseline_grid: req.baseline_grid };
 
     let chapter = req.chapters.first().ok_or("render_chapter: req.chapters vacío")?;
     // Demo: sin numeración dual, físico == mostrado.

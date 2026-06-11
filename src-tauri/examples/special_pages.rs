@@ -8,7 +8,7 @@ use paged_rs::folio::{BandConfig, Chapter, FieldKind, FolioConfig};
 use paged_rs::layout::{ObjectFit, PageConfig};
 use paged_rs::opening::{Align, CapAlign, CapitalConfig, ElemKind, ElemStyle, LabelElement, OpeningConfig, ScapsScope};
 use paged_rs::render::{render_document_pdf, ImageData, RenderOpts, SpecialInput};
-use paged_rs::special::{FolioMode, SpecialKind, SpecialPage, VBlock};
+use paged_rs::special::{FolioMode, SpecialKind, SpecialPage, TocLeader, VBlock};
 use tiny_skia::Pixmap;
 
 const LOREM: &str = "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.";
@@ -23,7 +23,7 @@ fn rule(before: f32, after: f32) -> LabelElement {
 }
 /// Página especial de solo texto (sin imagen).
 fn sp(kind: SpecialKind, before_chapter: usize, block: VBlock, folio: FolioMode, force_recto: bool, elements: Vec<LabelElement>) -> SpecialPage {
-    SpecialPage { kind, before_chapter, elements, block, folio, force_recto, image_src: String::new(), image_fit: ObjectFit::Cover, image_bleed: false }
+    SpecialPage { kind, before_chapter, elements, block, folio, force_recto, image_src: String::new(), image_fit: ObjectFit::Cover, image_bleed: false, page_span: 1, toc_size: 0.0, toc_show_folio: true, toc_leader: TocLeader::Dots, toc_indent: 0.0, toc_leading_mult: 1.0, lang: "es".into() }
 }
 
 fn main() {
@@ -32,23 +32,23 @@ fn main() {
 
     let band = BandConfig { left: FieldKind::None, center: FieldKind::None, right: FieldKind::PageNumber, mirror: true };
     let folio = FolioConfig {
-        enabled: true, header_h: 38.0, footer_h: 34.0, number_start: 1,
+        enabled: true, header_h: 38.0, footer_h: 34.0, number_start: 1, folio_size: 0.0,
         book_title: "El Hueco".into(), author: "N. Maquetador".into(), fixed_text: String::new(),
         chapter_start_recto: true, hide_header_on_chapter_start: true, hide_footer_on_chapter_start: false,
         header: band, footer: band, uppercase: false, fixed_recto: String::new(), fixed_verso: String::new(), side: Default::default(),
     };
     let opening = OpeningConfig { enabled: false, sink: 0.0, label_gap: 0.0, show_folio: true, elements: vec![], capital: CapitalConfig { enabled: false, lines: 3, align: CapAlign::Drop, gutter: 8.0, font_size: 60.0, small_caps: ScapsScope::None } };
-    let opts = RenderOpts { justify: true, hyphenate: true, widows: true, debug: false, paragraph_indent: 0.0, para_spacing_em: 0.4, smart_quotes: false, scene_break: Default::default() };
+    let opts = RenderOpts { justify: true, hyphenate: true, widows: true, debug: false, paragraph_indent: 0.0, para_spacing_em: 0.4, smart_quotes: false, scene_break: Default::default(), print: Default::default(), scene_image: None, folio_ornaments: vec![], hanging_punct: false, baseline_grid: false };
 
     let text = std::iter::repeat(LOREM).take(8).collect::<Vec<_>>().join("\n\n");
-    let chapters: Vec<Chapter> = (0..3).map(|i| Chapter { title: format!("Capítulo {}", i + 1), text: text.clone(), lang: "es".into(), runs: vec![] }).collect();
+    let chapters: Vec<Chapter> = (0..3).map(|i| Chapter { title: format!("Capítulo {}", i + 1), text: text.clone(), lang: "es".into(), runs: vec![], section_title: String::new(), group_label: String::new(), show_in_toc: true }).collect();
 
     // Portada ILUSTRADA: imagen a sangre con título encima.
     let cover_img = "e785d71c-6a99-4dad-8819-03be096f8ab7.png";
     let cover = SpecialPage {
         kind: SpecialKind::Cover, before_chapter: 0, block: VBlock::Bottom, folio: FolioMode::None, force_recto: true,
         elements: vec![line("EL HUECO", 44.0, ElemStyle::Normal, Align::Center, 0.0, 0.0)],
-        image_src: cover_img.into(), image_fit: ObjectFit::Cover, image_bleed: true,
+        image_src: cover_img.into(), image_fit: ObjectFit::Cover, image_bleed: true, page_span: 1, toc_size: 0.0, toc_show_folio: true, toc_leader: TocLeader::Dots, toc_indent: 0.0, toc_leading_mult: 1.0, lang: "es".into(),
     };
 
     let specials = vec![
@@ -84,7 +84,7 @@ fn main() {
         })
         .collect();
 
-    let pdf = render_document_pdf(&mut ts, &page, &opts, &chapters, &folio, &opening, &specials_in, &[], &[], &[]).unwrap();
+    let pdf = render_document_pdf(&mut ts, &page, &opts, &chapters, &folio, &opening, &specials_in, &[], &[], &[], &Default::default()).unwrap();
     std::fs::write("/tmp/special.pdf", &pdf).unwrap();
     println!("special.pdf: {} bytes ({} especiales, {} capítulos)", pdf.len(), specials.len(), chapters.len());
 }

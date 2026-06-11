@@ -17,22 +17,39 @@ fn main() {
 
     let band = BandConfig { left: FieldKind::None, center: FieldKind::None, right: FieldKind::PageNumber, mirror: true };
     let folio = FolioConfig {
-        enabled: true, header_h: 0.0, footer_h: 34.0, number_start: 1,
+        enabled: true, header_h: 0.0, footer_h: 34.0, number_start: 1, folio_size: 0.0,
         book_title: "Escenas".into(), author: "Autor".into(), fixed_text: String::new(),
         chapter_start_recto: false, hide_header_on_chapter_start: false, hide_footer_on_chapter_start: false,
         header: band, footer: band, uppercase: false, fixed_recto: String::new(), fixed_verso: String::new(), side: Default::default(),
     };
     let opening = OpeningConfig { enabled: false, sink: 0.0, label_gap: 0.0, show_folio: true, elements: vec![], capital: CapitalConfig { enabled: false, lines: 3, align: CapAlign::Drop, gutter: 8.0, font_size: 60.0, small_caps: ScapsScope::None } };
 
-    // Detección ON, ornamento "* * *", con aire arriba y abajo.
-    let scene_break = SceneBreakConfig { style: SceneStyle::Glyph, glyph: "* * *".into(), space_before: 8.0, space_after: 8.0 };
-    let opts = RenderOpts { justify: true, hyphenate: true, widows: true, debug: false, paragraph_indent: 22.0, para_spacing_em: 0.3, smart_quotes: true, scene_break };
-
     // El texto del capítulo trae separadores como párrafos sueltos: *** y ---
     let text = format!("{A}\n\n***\n\n{B}\n\n---\n\n{C}");
-    let chapters = vec![Chapter { title: "Capítulo".into(), text, lang: "es".into(), runs: vec![] }];
+    let chapters = vec![Chapter { title: "Capítulo".into(), text, lang: "es".into(), runs: vec![], section_title: String::new(), group_label: String::new(), show_in_toc: true }];
 
+    // Modo ornamento "* * *", con aire arriba y abajo.
+    let scene_glyph = SceneBreakConfig { style: SceneStyle::Glyph, glyph: "* * *".into(), space_before: 8.0, space_after: 8.0, rule_width_frac: 0.30, image_h: 24.0, image_src: String::new() };
+    let opts = RenderOpts { justify: true, hyphenate: true, widows: true, debug: false, paragraph_indent: 22.0, para_spacing_em: 0.3, smart_quotes: true, scene_break: scene_glyph, print: Default::default(), scene_image: None, folio_ornaments: vec![], hanging_punct: false, baseline_grid: false };
     let pngs = render_document(&mut ts, &page, &opts, &chapters, &folio, &opening, &[], &[], &[], &[]).unwrap();
-    std::fs::write("/tmp/scene-1.png", &pngs[0].png).unwrap();
-    println!("scene: {} hojas (separadores '* * *')", pngs.len());
+    std::fs::write("/tmp/scene-glyph.png", &pngs[0].png).unwrap();
+    println!("scene glyph: {} hojas ('* * *')", pngs.len());
+
+    // Modo filete: regla fina centrada (30% del ancho del cuerpo).
+    let scene_line = SceneBreakConfig { style: SceneStyle::Line, glyph: String::new(), space_before: 10.0, space_after: 10.0, rule_width_frac: 0.30, image_h: 24.0, image_src: String::new() };
+    let opts = RenderOpts { scene_break: scene_line, ..opts };
+    let pngs = render_document(&mut ts, &page, &opts, &chapters, &folio, &opening, &[], &[], &[], &[]).unwrap();
+    std::fs::write("/tmp/scene-line.png", &pngs[0].png).unwrap();
+    println!("scene line:  {} hojas (filete)", pngs.len());
+
+    // Modo viñeta (imagen): una imagen decorativa centrada entre escenas.
+    let img_path = format!("{}/../e785d71c-6a99-4dad-8819-03be096f8ab7.png", env!("CARGO_MANIFEST_DIR"));
+    if let Ok(pm) = tiny_skia::Pixmap::decode_png(&std::fs::read(&img_path).unwrap_or_default()) {
+        let scene_img = SceneBreakConfig { style: SceneStyle::Image, glyph: String::new(), space_before: 10.0, space_after: 10.0, rule_width_frac: 0.30, image_h: 48.0, image_src: String::new() };
+        let scene_image = Some(paged_rs::render::SceneImage { rgba: pm.data().to_vec(), w: pm.width(), h: pm.height() });
+        let opts = RenderOpts { scene_break: scene_img, scene_image, ..opts };
+        let pngs = render_document(&mut ts, &page, &opts, &chapters, &folio, &opening, &[], &[], &[], &[]).unwrap();
+        std::fs::write("/tmp/scene-image.png", &pngs[0].png).unwrap();
+        println!("scene image: {} hojas (viñeta)", pngs.len());
+    }
 }

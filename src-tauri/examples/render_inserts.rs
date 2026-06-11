@@ -25,7 +25,7 @@ combina ambas exclusiones por banda sin ramas nuevas, porque line_segments ya re
 fn folio_off() -> FolioConfig {
     let band = BandConfig { left: FieldKind::None, center: FieldKind::None, right: FieldKind::None, mirror: false };
     FolioConfig {
-        enabled: false, header_h: 0.0, footer_h: 0.0, number_start: 1,
+        enabled: false, header_h: 0.0, footer_h: 0.0, number_start: 1, folio_size: 0.0,
         book_title: String::new(), author: String::new(), fixed_text: String::new(),
         chapter_start_recto: false, hide_header_on_chapter_start: false, hide_footer_on_chapter_start: false,
         header: band, footer: band, uppercase: false, fixed_recto: String::new(), fixed_verso: String::new(), side: Default::default(),
@@ -74,8 +74,8 @@ fn main() {
     let page = PageConfig { width: 760.0, height: 960.0, margin: 56.0, font_size: 18.0, line_height: 26.0, margins: Default::default() };
     let mut ts = Typesetter::new(page.font_size, page.line_height);
     let text = format!("{BODY}\n\n{BODY}\n\n{BODY}");
-    let doc = vec![Chapter { title: "Multi".into(), text: text.clone(), lang: "es".into(), runs: vec![] }];
-    let opts = |debug: bool| RenderOpts { justify: true, hyphenate: true, widows: true, debug, paragraph_indent: 0.0, para_spacing_em: 0.4, smart_quotes: false, scene_break: Default::default() };
+    let doc = vec![Chapter { title: "Multi".into(), text: text.clone(), lang: "es".into(), runs: vec![], section_title: String::new(), group_label: String::new(), show_in_toc: true }];
+    let opts = |debug: bool| RenderOpts { justify: true, hyphenate: true, widows: true, debug, paragraph_indent: 0.0, para_spacing_em: 0.4, smart_quotes: false, scene_break: Default::default(), print: Default::default(), scene_image: None, folio_ornaments: vec![], hanging_punct: false, baseline_grid: false };
 
     // Silueta (demonio) a la derecha.
     let (sw, sh, srgba) = decode("e785d71c-6a99-4dad-8819-03be096f8ab7.png");
@@ -117,7 +117,7 @@ fn main() {
         InsertGeom { page: 1, exclusion: box_pl.exclusion, silhouette: None, columns: false },
         InsertGeom { page: 1, exclusion: sil_pl.exclusion, silhouette: Some(&sil), columns: false },
     ];
-    let cfg = FlowConfig { justify: true, hyphenate: true, left_min: 2, right_min: 3, max_consec_hyphen: 2, widow_orphan_min: 2, indent: 0.0, para_gap: 11.7, smart_quotes: false };
+    let cfg = FlowConfig { justify: true, hyphenate: true, left_min: 2, right_min: 3, max_consec_hyphen: 2, widow_orphan_min: 2, indent: 0.0, para_gap: 11.7, smart_quotes: false, hanging_punct: false, baseline_grid: false };
     let flows = vec![ChapterFlow { text: text.clone(), lang: DocLang::from_code("es"), first_page_body_top: page.printable_top(), capital_hole: None, scaps: None, runs: vec![] }];
     let pages = ts.flow_document(&page, &geom, cfg, page.printable_top(), page.printable_bottom(), &flows, &[], &paged_rs::engine::SceneBreakConfig::default(), false, 1);
     let got = reconstruct(&pages);
