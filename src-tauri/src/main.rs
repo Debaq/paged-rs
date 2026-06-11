@@ -472,6 +472,7 @@ fn render_document(state: State<AppState>, req: RenderReq) -> Result<DocResponse
         scene_break: req.scene_break.clone(),
         print: req.print.clone(),
         scene_image: scene_image_of(&req)?, folio_ornaments: folio_ornaments_of(&req)?,
+        hanging_punct: req.hanging_punct, baseline_grid: req.baseline_grid,
     };
 
     let pages = render::render_document(
