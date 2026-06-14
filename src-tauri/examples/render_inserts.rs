@@ -75,7 +75,7 @@ fn main() {
     let mut ts = Typesetter::new(page.font_size, page.line_height);
     let text = format!("{BODY}\n\n{BODY}\n\n{BODY}");
     let doc = vec![Chapter { title: "Multi".into(), text: text.clone(), lang: "es".into(), runs: vec![], section_title: String::new(), group_label: String::new(), show_in_toc: true, allow_capital: true }];
-    let opts = |debug: bool| RenderOpts { justify: true, hyphenate: true, widows: true, debug, paragraph_indent: 0.0, para_spacing_em: 0.4, smart_quotes: false, scene_break: Default::default(), print: Default::default(), scene_image: None, folio_ornaments: vec![], hanging_punct: false, baseline_grid: false };
+    let opts = |debug: bool| RenderOpts { justify: true, hyphenate: true, widows: true, debug, paragraph_indent: 0.0, para_spacing_em: 0.4, smart_quotes: false, scene_break: Default::default(), print: Default::default(), scene_image: None, folio_ornaments: vec![], hanging_punct: false, baseline_grid: false, auto_gutter: None };
 
     // Silueta (demonio) a la derecha.
     let (sw, sh, srgba) = decode("e785d71c-6a99-4dad-8819-03be096f8ab7.png");

@@ -27,7 +27,7 @@ fn main() {
     let chapters = vec![Chapter { title: "Capítulo".into(), text, lang: "es".into(), runs: vec![], section_title: String::new(), group_label: String::new(), show_in_toc: true, allow_capital: true }];
 
     // 1) Blanco, sin marcas (trim limpio).
-    let opts = RenderOpts { justify: true, hyphenate: true, widows: true, debug: false, paragraph_indent: 0.0, para_spacing_em: 0.4, smart_quotes: false, scene_break: Default::default(), print: Default::default(), scene_image: None, folio_ornaments: vec![], hanging_punct: false, baseline_grid: false };
+    let opts = RenderOpts { justify: true, hyphenate: true, widows: true, debug: false, paragraph_indent: 0.0, para_spacing_em: 0.4, smart_quotes: false, scene_break: Default::default(), print: Default::default(), scene_image: None, folio_ornaments: vec![], hanging_punct: false, baseline_grid: false, auto_gutter: None };
     let pdf = render_document_pdf(&mut ts, &page, &opts, &chapters, &folio, &opening, &[], &[], &[], &[], &Default::default()).unwrap();
     std::fs::write("/tmp/print-plain.pdf", &pdf).unwrap();
     println!("print-plain.pdf: {} bytes (blanco, sin marcas)", pdf.len());

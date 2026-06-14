@@ -184,11 +184,53 @@ struct RenderReq {
     /// Default false.
     #[serde(default)]
     baseline_grid: bool,
+    /// NUEVO (aditivo): medianil (margen interior) automático por recuento de páginas
+    /// (tabla KDP tapa blanda). Default None = medianil manual de `page.margins.inner`.
+    #[serde(default)]
+    auto_gutter: Option<render::KdpGutter>,
     /// NUEVO (aditivo): fuente de RESPALDO (fallback) para glifos que el catálogo no cubre
     /// (emoji, CJK…). Basename de un archivo bajo la raíz del proyecto (como `image_src`).
     /// Vacío = sin respaldo (glifo ausente = tofu). El MISMO archivo alinea PNG y PDF.
     #[serde(default)]
     fallback_src: String,
+    /// NUEVO (aditivo): familia tipográfica del CUERPO (fuente subida por el usuario).
+    /// 4 basenames de archivos bajo la raíz del proyecto (como `fallback_src`). `regular`
+    /// vacío = catálogo del repo (AmazonEndure). Las faces secundarias vacías caen a la
+    /// regular. El backend PDF carga las MISMAS faces → PNG ≡ PDF y la fuente se empotra.
+    #[serde(default)]
+    font: FontReq,
+}
+
+/// Catálogo de fuente del cuerpo recibido del frontend: 4 basenames (vacío = sin definir).
+#[derive(Deserialize, Default)]
+struct FontReq {
+    #[serde(default)]
+    regular: String,
+    #[serde(default)]
+    bold: String,
+    #[serde(default)]
+    italic: String,
+    #[serde(default)]
+    bold_italic: String,
+}
+
+/// Construye el `FontCatalog` del request. `font.regular` vacío → catálogo del repo. Cada
+/// face secundaria vacía cae a la regular resuelta (el motor también lo haría, pero así el
+/// PDF recibe rutas coherentes). Basenames bajo la raíz del proyecto, sin traversal.
+fn catalog_of(req: &RenderReq) -> paged_rs::engine::FontCatalog {
+    use paged_rs::engine::FontCatalog;
+    match fallback_path(&req.font.regular) {
+        None => FontCatalog::repo_default(),
+        Some(regular) => {
+            let face = |s: &str| fallback_path(s).unwrap_or_else(|| regular.clone());
+            FontCatalog {
+                bold: face(&req.font.bold),
+                italic: face(&req.font.italic),
+                bold_italic: face(&req.font.bold_italic),
+                regular,
+            }
+        }
+    }
 }
 
 fn default_quality() -> String {
@@ -446,6 +488,7 @@ fn folio_ornaments_of(req: &RenderReq) -> Result<Vec<render::FolioOrnament>, Str
 #[tauri::command]
 fn render_document(state: State<AppState>, req: RenderReq) -> Result<DocResponse, String> {
     let mut ts = state.ts.lock().map_err(|_| "lock envenenado".to_string())?;
+    ts.ensure_catalog(catalog_of(&req))?;
     ts.set_fallback(fallback_path(&req.fallback_src).as_deref());
     let mut cache = state.png_cache.lock().map_err(|_| "lock png".to_string())?;
 
@@ -473,6 +516,7 @@ fn render_document(state: State<AppState>, req: RenderReq) -> Result<DocResponse
         print: req.print.clone(),
         scene_image: scene_image_of(&req)?, folio_ornaments: folio_ornaments_of(&req)?,
         hanging_punct: req.hanging_punct, baseline_grid: req.baseline_grid,
+        auto_gutter: req.auto_gutter,
     };
 
     let pages = render::render_document(
@@ -522,6 +566,7 @@ struct PdfResponse {
 #[tauri::command]
 fn render_pdf(state: State<AppState>, req: RenderReq) -> Result<PdfResponse, String> {
     let mut ts = state.ts.lock().map_err(|_| "lock envenenado".to_string())?;
+    ts.ensure_catalog(catalog_of(&req))?;
     ts.set_fallback(fallback_path(&req.fallback_src).as_deref());
     let mut cache = state.png_cache.lock().map_err(|_| "lock png".to_string())?;
 
@@ -537,7 +582,7 @@ fn render_pdf(state: State<AppState>, req: RenderReq) -> Result<PdfResponse, Str
     let overrides: Vec<PageOverride> =
         req.page_overrides.iter().map(|o| PageOverride { page: o.page, no_folio: o.no_folio }).collect();
 
-    let opts = RenderOpts { justify: req.justify, hyphenate: req.hyphenate, widows: req.widows, debug: req.debug, paragraph_indent: req.paragraph_indent, para_spacing_em: req.para_spacing_em, smart_quotes: req.smart_quotes, scene_break: req.scene_break.clone(), print: req.print.clone(), scene_image: scene_image_of(&req)?, folio_ornaments: folio_ornaments_of(&req)?, hanging_punct: req.hanging_punct, baseline_grid: req.baseline_grid };
+    let opts = RenderOpts { justify: req.justify, hyphenate: req.hyphenate, widows: req.widows, debug: req.debug, paragraph_indent: req.paragraph_indent, para_spacing_em: req.para_spacing_em, smart_quotes: req.smart_quotes, scene_break: req.scene_break.clone(), print: req.print.clone(), scene_image: scene_image_of(&req)?, folio_ornaments: folio_ornaments_of(&req)?, hanging_punct: req.hanging_punct, baseline_grid: req.baseline_grid, auto_gutter: req.auto_gutter };
 
     let bytes = render::render_document_pdf(&mut ts, &req.page, &opts, &req.chapters, &req.folio, &req.opening, &special_inputs, &insert_inputs, &overrides, &running_inputs, &req.meta)?;
 
@@ -569,6 +614,7 @@ struct SpanDto {
 #[tauri::command]
 fn paginate_doc(state: State<AppState>, req: RenderReq) -> Result<Vec<SpanDto>, String> {
     let mut ts = state.ts.lock().map_err(|_| "lock envenenado".to_string())?;
+    ts.ensure_catalog(catalog_of(&req))?;
     ts.set_fallback(fallback_path(&req.fallback_src).as_deref());
     let mut cache = state.png_cache.lock().map_err(|_| "lock png".to_string())?;
     let preview = req.quality != "final";
@@ -576,7 +622,7 @@ fn paginate_doc(state: State<AppState>, req: RenderReq) -> Result<Vec<SpanDto>, 
     ensure_cache(&mut cache, &items, preview)?;
     let insert_inputs = build_inputs(&items, &cache, preview);
     let special_inputs = build_special_inputs(&req.specials, &cache, preview);
-    let opts = RenderOpts { justify: req.justify, hyphenate: req.hyphenate, widows: req.widows, debug: req.debug, paragraph_indent: req.paragraph_indent, para_spacing_em: req.para_spacing_em, smart_quotes: req.smart_quotes, scene_break: req.scene_break.clone(), print: req.print.clone(), scene_image: scene_image_of(&req)?, folio_ornaments: folio_ornaments_of(&req)?, hanging_punct: req.hanging_punct, baseline_grid: req.baseline_grid };
+    let opts = RenderOpts { justify: req.justify, hyphenate: req.hyphenate, widows: req.widows, debug: req.debug, paragraph_indent: req.paragraph_indent, para_spacing_em: req.para_spacing_em, smart_quotes: req.smart_quotes, scene_break: req.scene_break.clone(), print: req.print.clone(), scene_image: scene_image_of(&req)?, folio_ornaments: folio_ornaments_of(&req)?, hanging_punct: req.hanging_punct, baseline_grid: req.baseline_grid, auto_gutter: req.auto_gutter };
     let spans = render::paginate(&mut ts, &req.page, &opts, &req.chapters, &req.folio, &req.opening, &special_inputs, &insert_inputs)
         .into_iter()
         .map(|s| SpanDto { chapter_index: s.chapter_index, start_number: s.start_number, page_count: s.page_count })
@@ -590,13 +636,14 @@ fn paginate_doc(state: State<AppState>, req: RenderReq) -> Result<Vec<SpanDto>, 
 #[tauri::command]
 fn render_chapter(state: State<AppState>, req: RenderReq, start_number: i32) -> Result<PdfResponse, String> {
     let mut ts = state.ts.lock().map_err(|_| "lock envenenado".to_string())?;
+    ts.ensure_catalog(catalog_of(&req))?;
     ts.set_fallback(fallback_path(&req.fallback_src).as_deref());
     let mut cache = state.png_cache.lock().map_err(|_| "lock png".to_string())?;
     let preview = req.quality != "final";
     let items = normalize_items(&req, false);
     ensure_cache(&mut cache, &items, preview)?;
     let insert_inputs = build_inputs(&items, &cache, preview);
-    let opts = RenderOpts { justify: req.justify, hyphenate: req.hyphenate, widows: req.widows, debug: req.debug, paragraph_indent: req.paragraph_indent, para_spacing_em: req.para_spacing_em, smart_quotes: req.smart_quotes, scene_break: req.scene_break.clone(), print: req.print.clone(), scene_image: scene_image_of(&req)?, folio_ornaments: folio_ornaments_of(&req)?, hanging_punct: req.hanging_punct, baseline_grid: req.baseline_grid };
+    let opts = RenderOpts { justify: req.justify, hyphenate: req.hyphenate, widows: req.widows, debug: req.debug, paragraph_indent: req.paragraph_indent, para_spacing_em: req.para_spacing_em, smart_quotes: req.smart_quotes, scene_break: req.scene_break.clone(), print: req.print.clone(), scene_image: scene_image_of(&req)?, folio_ornaments: folio_ornaments_of(&req)?, hanging_punct: req.hanging_punct, baseline_grid: req.baseline_grid, auto_gutter: req.auto_gutter };
 
     let chapter = req.chapters.first().ok_or("render_chapter: req.chapters vacío")?;
     // Demo: sin numeración dual, físico == mostrado.

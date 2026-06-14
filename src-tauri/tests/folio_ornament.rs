@@ -23,7 +23,7 @@ fn opening_off() -> OpeningConfig {
     OpeningConfig { enabled: false, sink: 0.0, label_gap: 0.0, show_folio: true, elements: vec![], capital: CapitalConfig { enabled: false, lines: 3, align: CapAlign::Drop, gutter: 8.0, font_size: 60.0, small_caps: ScapsScope::None } }
 }
 fn opts(folio_ornaments: Vec<FolioOrnament>) -> RenderOpts {
-    RenderOpts { justify: true, hyphenate: true, widows: true, debug: false, paragraph_indent: 0.0, para_spacing_em: 0.4, smart_quotes: false, scene_break: Default::default(), print: Default::default(), scene_image: None, folio_ornaments, hanging_punct: false, baseline_grid: false }
+    RenderOpts { justify: true, hyphenate: true, widows: true, debug: false, paragraph_indent: 0.0, para_spacing_em: 0.4, smart_quotes: false, scene_break: Default::default(), print: Default::default(), scene_image: None, folio_ornaments, hanging_punct: false, baseline_grid: false, auto_gutter: None }
 }
 fn chapter(group: &str) -> Chapter {
     Chapter { title: "Cap".into(), text: "Uno.\n\nDos.".into(), lang: "es".into(), runs: vec![], section_title: String::new(), group_label: group.into(), show_in_toc: true, allow_capital: true }

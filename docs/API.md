@@ -31,8 +31,9 @@ Tipos de E/S de estas funciones:
 
 | Tipo | Dónde | Rol |
 |---|---|---|
-| `RenderOpts` | `render.rs:77` | Opciones no-geométricas (justify, hyphenate, widows, debug, sangría, espaciado, comillas, scene_break, **print**) |
+| `RenderOpts` | `render.rs:77` | Opciones no-geométricas (justify, hyphenate, widows, debug, sangría, espaciado, comillas, scene_break, **print**, **auto_gutter**) |
 | `PrintConfig` / `PrintMarks` | `render.rs:101` / `:119` | Color de papel + marcas de imprenta (§1.8). `PAPER_CREAM` = preset crema (`render.rs:97`) |
+| `KdpGutter` | `render.rs` | Medianil (interior) automático por recuento: `units_per_inch` (§1.3b). `RenderOpts.auto_gutter:Option<KdpGutter>` |
 | `PageImage` | `render.rs:67` | Una hoja PNG + metadata (`png`, `placed`, `chapter_index`, `is_chapter_start`, `is_blank`, `has_image`) |
 | `ChapterSpan` | `render.rs:591` | Por unidad de render: `chapter_index`, `start_number` (folio mostrado), `start_physical`, `page_count`, `special:Option<usize>` |
 | `TocEntry` | `render.rs:621` | Entrada del índice auto-generado: `level` (0=grupo, 1=capítulo), `text`, `folio:Option<String>` |
@@ -99,6 +100,31 @@ parte por carácter, SIN guion. Palabras >45 bytes se silabean sin panic (hypher
 | `CaptionSide` | `layout.rs:312` | `none`/`top`/`bottom` |
 | `Rectf` / `Segment` | `layout.rs:16` / `:498` | Rectángulo / tramo libre en un renglón |
 | `image_rect(...)` / `line_segments(...)` | `layout.rs:250` / `:507` | Rect por modo / tramos de texto alrededor de huecos |
+
+### 1.3b Medianil KDP automático (`render.rs`)
+
+`RenderOpts.auto_gutter: Option<KdpGutter>` calcula el **medianil** (margen interior =
+`PageConfig.margins.inner`) según el recuento de páginas, siguiendo la tabla KDP de tapa
+blanda: el lomo "se come" más interior a más páginas. **Opt-in**: `None` ⇒ medianil manual.
+
+| Páginas | Medianil |
+|---|---|
+| 24–150 | 0,375" |
+| 151–300 | 0,5" |
+| 301–500 | 0,625" |
+| 501–700 | 0,75" |
+| 701–828 | 0,875" |
+
+El motor es **agnóstico de unidades**, por eso `KdpGutter.units_per_inch` convierte las
+pulgadas de la tabla a las unidades de `PageConfig` (p.ej. un trim de 6" con `width=760`
+⇒ `units_per_inch ≈ 126.7`). Solo afecta el **interior**; exterior/superior/inferior son
+mínimos constantes de KDP (no dependen del recuento).
+
+**Dependencia circular** (medianil → ancho de cuerpo → recuento → tramo de la tabla):
+`resolve_kdp_gutter` itera (≤6 pasadas, cada una un flujo barato) hasta punto fijo. Se aplica
+en `paginate` y `render_document_pdf`; **no** en `render_chapter_pdf` (el render incremental
+por-capítulo no conoce el total del libro — el frontend debe reenviar el medianil resuelto si
+quiere preview exacto).
 
 ## 1.4 Folios (`folio.rs`)
 
@@ -167,10 +193,24 @@ idioma entra por `Chapter.lang` (capítulos) y `SpecialPage.lang` (páginas espe
 | `PrintMarks` | `render.rs:119` | `enabled`, `bleed`, `crop_len`, `line_w`, `registration`, `color_bars`, `slug` |
 | `pdf::Marks` | `pdf.rs` | Equivalente interno que consume `build_pdf` |
 
-`paper_color` aplica a PNG y PDF. Las **marcas** solo al PDF (el PNG es preview del trim): al
-activarlas la página crece a `media = trim + 2·(bleed + crop_len + 6)`, el contenido se
-traslada al centro y se dibujan sangrado/corte/registro/barras/slug en el margen. Vive en
-`RenderOpts.print` y se expone por el JSON `RenderReq.print` (§2.11).
+**Papel (crema) — preview vs export.** El canvas del editor TAMBIÉN es PDF
+(`render_chapter` → pdf.js → canvas), no PNG. `pdfize_pages` distingue con un flag interno
+`for_print`:
+
+| Camino | Función | Papel | Guía del área imprimible |
+|---|---|---|---|
+| **Export** (libro entero) | `render_document_pdf` | **siempre blanco** (ignora `paper_color`) | **no** |
+| **Preview** (canvas, por capítulo) | `render_chapter_pdf` | respeta `paper_color` (crema) | sí (borde gris) |
+| **PNG** (legacy) | `render_one` | respeta `paper_color` | sí |
+
+Es decir: el PDF que va a **imprenta** es siempre blanco y sin líneas guía; el crema es solo
+presentación de preview. `render_special_pdf` (preview de specials) también respeta el papel.
+
+Las **marcas** solo al PDF: al activarlas la página crece a
+`media = trim + 2·(bleed + crop_len + 6)`, el contenido se traslada al centro y se dibujan
+sangrado/corte/registro/barras/slug en el margen. Vive en `RenderOpts.print` y se expone por
+el JSON `RenderReq.print` (§2.11). (Distinto de la **guía gris** del área imprimible, que es
+solo del preview.)
 
 ## 1.9 Exportación reflowable: EPUB / DOCX (`export.rs`)
 
@@ -227,6 +267,34 @@ quedan alineados.
   `fallback`; `build_pdf` dibuja los de respaldo con el MISMO archivo cargado como `Font` de
   krilla. Si el archivo no carga, esos tramos caen a la primaria (peor, pero sin abortar).
 - Carga perezosa (no recarga si el path no cambia). Sin `fallback_src` ⇒ comportamiento previo.
+
+## 1.10d Fuente del cuerpo: usar/compartir otra letra (`engine.rs`, `main.rs`, `pdf.rs`)
+
+El catálogo del cuerpo (las 4 faces: regular/bold/italic/bold-italic) ya NO es fijo: la app
+puede sustituirlo por una fuente **subida por el usuario** sin reconstruir el `Typesetter`.
+La misma fuente que se mide para el PNG se **empotra** en el PDF ⇒ compartir el PDF basta para
+que se vea igual en cualquier máquina (krilla embebe las faces; no hace falta enviar el `.otf`).
+
+- **Contrato JSON** (`RenderReq.font: FontReq`, §2.2): 4 basenames `regular`/`bold`/`italic`/
+  `bold_italic` bajo la raíz del proyecto, mismo criterio que `fallback_src`/`image_src` (solo
+  basename, sin traversal). `regular` vacío ⇒ catálogo del repo (Amazon Endure). Cada face
+  secundaria vacía ⇒ cae a la regular. El frontend copia los archivos a la raíz y manda los
+  nombres; subir el archivo y elegirlo es trabajo de la UI Tauri.
+- **`catalog_of(req)`** (`main.rs`) arma el `FontCatalog`; los 4 comandos llaman
+  `ts.ensure_catalog(catalog_of(&req))?` antes de `set_fallback`.
+- **`Typesetter::ensure_catalog(cat)`** (`engine.rs`): recarga las 4 faces en un `FontSystem`
+  EXCLUSIVO (db propia, sin las del sistema) y es **no-op si el catálogo coincide** con el activo
+  (camino rápido en cada render). Invalida las cachés dependientes de la fuente (`measure`,
+  `styled`, `coverage`) y recomputa `space_w`; `hyphen`/`paras` se conservan (son por idioma/
+  contenido, no por fuente). El **fallback** (§1.10c) es independiente y se mantiene.
+- **Atómico:** si la carga falla (la regular no existe / no parsea) devuelve `Err` y NO toca el
+  estado ⇒ el documento sigue componiéndose con la fuente previa. Faces secundarias ausentes
+  caen a la regular (sin pánico), igual que en `try_with_catalog`.
+- **PDF / empotrado:** `build_pdf` carga las faces vía `ts.catalog()` (las MISMAS que se
+  midieron), no un `repo_default()` hardcodeado ⇒ PNG ≡ PDF y la fuente queda embebida en el PDF
+  exportado (válido para KDP). Cero cambios en `pdf.rs` para esta función.
+- La carga compartida de faces vive en `Typesetter::build_font_system` (usada por el
+  constructor y por `ensure_catalog`).
 
 ## 1.10 Navegación del PDF: outline + metadatos + enlaces (`pdf.rs`)
 
@@ -313,9 +381,11 @@ const { pdf } = await invoke("render_chapter",{ req, startNumber: 1 });
 | `scene_break` | `SceneBreakConfig` | `{style:none}` | Separador de escena (§2.10) |
 | `quality` | string | `"preview"` | `"preview"` (imágenes ~1000px, PDF ligero) o `"final"` (resolución completa) |
 | `print` | `PrintConfig` | `{paper blanco, sin marcas}` | Papel + marcas de imprenta (§2.11) |
+| `auto_gutter` | `{units_per_inch}` \| null | `null` | Medianil interior automático por recuento (tabla KDP, §1.3b). `null` = medianil manual |
 | `folio_ornaments` | `FolioOrnamentReq[]` | `[]` | Folio decorado por arco (§2.12) |
 | `meta` | `DocMeta` | `{}` | Metadatos del PDF + base del outline/enlaces (§2.13). Solo `render_pdf` |
 | `fallback_src` | string | `""` | Fuente de respaldo para glifos ausentes (emoji/CJK). Basename bajo la raíz, como `image_src` (§1.10c) |
+| `font` | `FontReq` | `{}` | Fuente del CUERPO subida por el usuario. 4 basenames `regular`/`bold`/`italic`/`bold_italic` bajo la raíz. `regular` vacío ⇒ catálogo del repo; secundarias vacías ⇒ caen a la regular. Se empotra en el PDF (§1.10d) |
 
 ## 2.3 `PageConfig` (`layout.rs:48`)
 
@@ -330,6 +400,9 @@ const { pdf } = await invoke("render_chapter",{ req, startNumber: 1 });
   }
 }
 ```
+
+> Con `auto_gutter` (§1.3b, §2.11b) activo, `margins.inner` se **sobrescribe** con el medianil
+> KDP calculado por recuento; el valor que mandes aquí solo sirve de tentativo inicial.
 
 ## 2.4 `InsertReq` (`main.rs:169`) + `ImageSpec` (`layout.rs:390`)
 
@@ -591,8 +664,20 @@ centrado (`line`) o una **viñeta/imagen** centrada (`image`, alto `image_h`, de
 ```
 Todo es opcional (`#[serde(default)]` a nivel objeto): `{}` = papel blanco sin marcas; basta
 mandar `paper_color` para solo tintar, o `marks.enabled` para activar marcas con el resto por
-default. El **papel** afecta PNG y PDF; las **marcas** solo el PDF (agrandan la hoja: `media =
+default. El **papel** (crema) afecta el **preview** (canvas/PNG); el **PDF de export es
+siempre blanco** (§1.8). Las **marcas** solo el PDF (agrandan la hoja: `media =
 trim + 2·(bleed + crop_len + 6)`, el contenido se centra y las marcas van al margen).
+
+## 2.11b `auto_gutter` (`render.rs:KdpGutter`) — medianil KDP automático
+
+```json
+{
+  "units_per_inch": 126.7   // unidades de PageConfig por pulgada (trim 6" con width 760)
+}
+```
+Opcional (`null` = medianil manual). Cuando está, `paginate`/`render_pdf` calculan el recuento
+y fijan `margins.inner` según la tabla KDP de tapa blanda (§1.3b). Solo el interior; iteran la
+dependencia circular hasta estabilizar. `render_chapter` (incremental) **no** lo aplica.
 
 ## 2.12 `folio_ornaments` — folio decorado por arco
 

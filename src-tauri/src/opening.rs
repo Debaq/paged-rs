@@ -22,6 +22,11 @@ pub enum ElemKind {
     Name,
     /// Filete o carácter separador.
     Rule,
+    /// Línea inline combinada "‹número formateado› — ‹título›" en UNA línea. `text`
+    /// codifica `"<fmt>|<label>"` (fmt = roman/arabic/spanish-words/titled/plain;
+    /// label = etiqueta para 'titled', p.ej. "Capítulo"). Lo usa el rótulo del libro
+    /// entero (placeholder) para no perder número/label al exportar PDF.
+    Inline,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
@@ -219,5 +224,25 @@ pub fn element_text(e: &LabelElement, chapter_number: usize, title: &str, lang: 
         ElemKind::Labeled => format!("{} {}", e.text.trim(), chapter_number).trim().to_string(),
         ElemKind::Name => title.to_string(),
         ElemKind::Rule => e.text.clone(),
+        ElemKind::Inline => {
+            let (fmt, label) = e.text.split_once('|').unwrap_or(("titled", ""));
+            let t = title.trim();
+            if fmt == "plain" {
+                // Sin número: solo el título.
+                return t.to_string();
+            }
+            let num = match fmt {
+                "roman" => roman(chapter_number),
+                "arabic" => chapter_number.to_string(),
+                "spanish-words" => words(lang, chapter_number),
+                // "titled" y cualquier otro → "‹label› ‹número›" (label vacío = solo nº).
+                _ => format!("{} {}", label.trim(), chapter_number).trim().to_string(),
+            };
+            if t.is_empty() {
+                num
+            } else {
+                format!("{num} — {t}")
+            }
+        }
     }
 }

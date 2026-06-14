@@ -149,20 +149,13 @@ impl PageConfig {
 ///   col = (pos-1) % 3  -> 0 izq, 1 centro, 2 der
 ///   row = (pos-1) / 3  -> 0 arriba, 1 medio, 2 abajo
 ///
-/// CONVENCIÓN DE SIGNO DE PADDING (núcleo del modelo): el padding positivo
-/// SIEMPRE empuja la imagen "hacia el centro del área imprimible".
-///   - Columna izquierda  (col 0): +pad_x mueve a la DERECHA  (hacia el centro).
-///   - Columna derecha    (col 2): +pad_x mueve a la IZQUIERDA (hacia el centro).
-///   - Fila superior      (row 0): +pad_y mueve hacia ABAJO    (hacia el centro).
-///   - Fila inferior      (row 2): +pad_y mueve hacia ARRIBA   (hacia el centro).
-///   - Centro (col/row 1): "hacia el centro" es degenerado (ya está centrado),
-///     así que ahí +pad se interpreta como +eje (derecha / abajo). Documentado.
-/// Ancla (w,h) al punto `position` de la caja [left,right]×[top,bottom] y aplica
-/// padding con la convención de signo "hacia el centro = positivo".
-///   col = (pos-1)%3 -> 0 izq, 1 centro, 2 der;  row = (pos-1)/3 -> 0 arriba…
-///   - col izq (0): +pad_x mueve a la DERECHA (hacia el centro); col der (2): izq.
-///   - row arriba (0): +pad_y mueve ABAJO; row abajo (2): arriba.
-///   - centro (1): "hacia el centro" es degenerado -> +pad = +eje (der/abajo).
+/// CONVENCIÓN DE SIGNO DE PADDING: UNIFORME en todo el grid, igual que el editor de
+/// PlumAi (overlay + arrastre). +pad_x mueve SIEMPRE a la DERECHA, +pad_y SIEMPRE
+/// hacia ABAJO, sin importar la columna/fila. (Antes era "hacia el centro": en
+/// columna derecha/fila inferior el signo se invertía → la imagen salía espejada
+/// respecto del editor. Se unificó para que motor y editor coincidan.)
+/// Ancla (w,h) al punto `position` de la caja [left,right]×[top,bottom] y suma el
+/// padding directo (base + pad). col = (pos-1)%3; row = (pos-1)/3.
 /// El modo CAJA usa la caja imprimible; SANGRE usa la caja física de la hoja.
 /// Misma matemática para ambas: solo cambia la caja de anclaje.
 fn anchor_in_box(
@@ -190,18 +183,11 @@ fn anchor_in_box(
         1 => (top + bottom) / 2.0 - h / 2.0,
         _ => bottom - h,
     };
-    let sx = match col {
-        0 => 1.0,
-        2 => -1.0,
-        _ => 1.0,
-    };
-    let sy = match row {
-        0 => 1.0,
-        2 => -1.0,
-        _ => 1.0,
-    };
-
-    Rectf { x: base_x + sx * pad_x, y: base_y + sy * pad_y, w, h }
+    // Convención UNIFORME (coincide con el overlay/arrastre de PlumAi): +pad_x mueve
+    // SIEMPRE a la derecha, +pad_y SIEMPRE hacia abajo, en cualquier columna/fila.
+    // (Antes era "hacia el centro" → en columna derecha/fila inferior el signo se
+    // invertía y la imagen salía espejada respecto del editor.)
+    Rectf { x: base_x + pad_x, y: base_y + pad_y, w, h }
 }
 
 /// Ancla la imagen al ÁREA IMPRIMIBLE (modo CAJA).

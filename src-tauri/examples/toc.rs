@@ -31,7 +31,7 @@ fn main() {
         header, footer, uppercase: false, fixed_recto: String::new(), fixed_verso: String::new(), side: Default::default(),
     };
     let opening = OpeningConfig { enabled: false, sink: 0.0, label_gap: 0.0, show_folio: true, elements: vec![], capital: CapitalConfig { enabled: false, lines: 3, align: CapAlign::Drop, gutter: 8.0, font_size: 60.0, small_caps: ScapsScope::None } };
-    let opts = RenderOpts { justify: true, hyphenate: true, widows: true, debug: false, paragraph_indent: 18.0, para_spacing_em: 0.3, smart_quotes: true, scene_break: Default::default(), print: Default::default(), scene_image: None, folio_ornaments: vec![], hanging_punct: false, baseline_grid: false };
+    let opts = RenderOpts { justify: true, hyphenate: true, widows: true, debug: false, paragraph_indent: 18.0, para_spacing_em: 0.3, smart_quotes: true, scene_break: Default::default(), print: Default::default(), scene_image: None, folio_ornaments: vec![], hanging_punct: false, baseline_grid: false, auto_gutter: None };
 
     let body = std::iter::repeat(LOREM).take(10).collect::<Vec<_>>().join("\n\n");
     // 6 capítulos en 2 arcos (group_label) con su section_title en el folio.

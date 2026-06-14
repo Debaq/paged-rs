@@ -14,7 +14,7 @@ fn main() {
     let band = BandConfig { left: FieldKind::BookTitle, center: FieldKind::ChapterTitle, right: FieldKind::PageNumber, mirror: true };
     let folio = FolioConfig { enabled: true, header_h: 38.0, footer_h: 34.0, number_start: 1, folio_size: 0.0, book_title: "T".into(), author: "A".into(), fixed_text: String::new(), chapter_start_recto: false, hide_header_on_chapter_start: false, hide_footer_on_chapter_start: false, header: band, footer: band, uppercase: false, fixed_recto: String::new(), fixed_verso: String::new(), side: Default::default() };
     let opening = OpeningConfig { enabled: false, sink: 0.0, label_gap: 0.0, show_folio: true, elements: vec![], capital: CapitalConfig { enabled: false, lines: 3, align: CapAlign::Drop, gutter: 8.0, font_size: 60.0, small_caps: ScapsScope::None } };
-    let opts = RenderOpts { justify: true, hyphenate: true, widows: true, debug: true, paragraph_indent: 0.0, para_spacing_em: 0.4, smart_quotes: false, scene_break: Default::default(), print: Default::default(), scene_image: None, folio_ornaments: vec![], hanging_punct: false, baseline_grid: false };
+    let opts = RenderOpts { justify: true, hyphenate: true, widows: true, debug: true, paragraph_indent: 0.0, para_spacing_em: 0.4, smart_quotes: false, scene_break: Default::default(), print: Default::default(), scene_image: None, folio_ornaments: vec![], hanging_punct: false, baseline_grid: false, auto_gutter: None };
     let text = std::iter::repeat(LOREM).take(40).collect::<Vec<_>>().join("\n\n");
     let chapters = vec![Chapter { title: "Uno".into(), text, lang: "es".into(), runs: vec![], section_title: String::new(), group_label: String::new(), show_in_toc: true, allow_capital: true }];
 

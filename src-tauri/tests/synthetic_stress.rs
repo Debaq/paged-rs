@@ -88,7 +88,7 @@ fn opening_off() -> OpeningConfig {
 }
 
 fn opts() -> RenderOpts {
-    RenderOpts { justify: true, hyphenate: true, widows: true, debug: false, paragraph_indent: 18.0, para_spacing_em: 0.35, smart_quotes: false, scene_break: Default::default(), print: Default::default(), scene_image: None, folio_ornaments: vec![], hanging_punct: false, baseline_grid: false }
+    RenderOpts { justify: true, hyphenate: true, widows: true, debug: false, paragraph_indent: 18.0, para_spacing_em: 0.35, smart_quotes: false, scene_break: Default::default(), print: Default::default(), scene_image: None, folio_ornaments: vec![], hanging_punct: false, baseline_grid: false, auto_gutter: None }
 }
 
 fn chapter(title: &str, text: &str) -> Chapter {

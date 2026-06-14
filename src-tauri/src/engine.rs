@@ -593,7 +593,7 @@ struct Token {
 
 /// Catálogo de fuentes (rutas por rol). El motor las carga EXCLUSIVAMENTE (ignora
 /// las del sistema). bold = SemiBold (no existe un 700 "Bold" en Amazon Endure).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FontCatalog {
     pub regular: PathBuf,
     pub bold: PathBuf,
@@ -761,8 +761,41 @@ impl Typesetter {
     /// Tolerancia a faces ausentes: la REGULAR es obligatoria (sin ella no hay con qué
     /// medir); bold/italic/bold-italic que falten caen a la regular (peor estética, sin
     /// pánico). Devuelve `Err` solo si la regular falta o no se puede parsear.
-    pub fn try_with_catalog(font_size: f32, line_height: f32, mut catalog: FontCatalog) -> Result<Self, String> {
-        // La regular ancla todo: si no existe, no hay fallback posible.
+    pub fn try_with_catalog(font_size: f32, line_height: f32, catalog: FontCatalog) -> Result<Self, String> {
+        let (mut font_system, roles, family, catalog_for_pdf) = Self::build_font_system(catalog)?;
+        let metrics = Metrics::new(font_size, line_height);
+        let mut scratch = Buffer::new(&mut font_system, metrics);
+        // Ancho sin límite => sin wrap; medimos el avance real de cada palabra.
+        scratch.set_size(&mut font_system, None, None);
+
+        let mut ts = Typesetter {
+            font_system,
+            swash: SwashCache::new(),
+            scratch,
+            space_w: 0.0,
+            measure_cache: Default::default(),
+            hyphen_cache: HashMap::new(),
+            styled_cache: Default::default(),
+            paras_cache: Default::default(),
+            family,
+            roles,
+            catalog: catalog_for_pdf,
+            fb: None,
+            coverage: HashMap::new(),
+        };
+        // Avance de un espacio ≈ ancho("a a") - ancho("aa") con la face regular.
+        ts.space_w = (ts.raw_measure("a a", RunStyle::default())
+            - ts.raw_measure("aa", RunStyle::default()))
+        .max(0.0);
+        Ok(ts)
+    }
+
+    /// Carga las 4 faces del catálogo en un `FontSystem` EXCLUSIVO (db propia, sin las del
+    /// sistema). Devuelve también los roles parseados, la familia (name ID 16) y el catálogo
+    /// resuelto (con los roles ausentes ya caídos a la regular). Compartido por el constructor
+    /// y por `ensure_catalog`. La REGULAR es obligatoria; el resto cae a la regular si falta.
+    fn build_font_system(mut catalog: FontCatalog) -> Result<(FontSystem, [FaceRole; 4], String, FontCatalog), String> {
+        // La regular ancla todo: si no existe, no hay con qué medir.
         if !catalog.regular.exists() {
             return Err(format!("falta la fuente regular: {}", catalog.regular.display()));
         }
@@ -796,32 +829,41 @@ impl Typesetter {
         }
 
         // FontSystem con NUESTRA db (no la del sistema): catálogo exclusivo.
-        let mut font_system = FontSystem::new_with_locale_and_db("es".to_string(), db);
-        let metrics = Metrics::new(font_size, line_height);
+        let font_system = FontSystem::new_with_locale_and_db("es".to_string(), db);
+        Ok((font_system, roles, family, catalog_for_pdf))
+    }
+
+    /// Cambia la familia tipográfica del CUERPO sin reconstruir el Typesetter: recarga las 4
+    /// faces del nuevo catálogo en un font-system exclusivo y vacía las cachés que dependen de
+    /// la fuente (medición, estilo, cobertura). No-op si el catálogo coincide con el activo (la
+    /// app llama esto en cada render). El fallback es independiente y se conserva.
+    ///
+    /// Si la carga falla (p. ej. la regular no existe) devuelve `Err` y NO toca el estado
+    /// actual: el documento sigue componiéndose con la fuente previa.
+    pub fn ensure_catalog(&mut self, catalog: FontCatalog) -> Result<(), String> {
+        if self.catalog == catalog {
+            return Ok(()); // ya activo: camino rápido habitual
+        }
+        let (mut font_system, roles, family, catalog_for_pdf) = Self::build_font_system(catalog)?;
+        let metrics = self.scratch.metrics();
         let mut scratch = Buffer::new(&mut font_system, metrics);
-        // Ancho sin límite => sin wrap; medimos el avance real de cada palabra.
         scratch.set_size(&mut font_system, None, None);
 
-        let mut ts = Typesetter {
-            font_system,
-            swash: SwashCache::new(),
-            scratch,
-            space_w: 0.0,
-            measure_cache: Default::default(),
-            hyphen_cache: HashMap::new(),
-            styled_cache: Default::default(),
-            paras_cache: Default::default(),
-            family,
-            roles,
-            catalog: catalog_for_pdf,
-            fb: None,
-            coverage: HashMap::new(),
-        };
-        // Avance de un espacio ≈ ancho("a a") - ancho("aa") con la face regular.
-        ts.space_w = (ts.raw_measure("a a", RunStyle::default())
-            - ts.raw_measure("aa", RunStyle::default()))
+        self.font_system = font_system;
+        self.swash = SwashCache::new();
+        self.scratch = scratch;
+        self.roles = roles;
+        self.family = family;
+        self.catalog = catalog_for_pdf;
+        // Cachés dependientes de la fuente primaria: invalidar. (hyphen/paras son por
+        // idioma/contenido, no por fuente → se conservan.)
+        for m in &mut self.measure_cache { m.clear(); }
+        self.styled_cache.clear();
+        self.coverage.clear();
+        self.space_w = (self.raw_measure("a a", RunStyle::default())
+            - self.raw_measure("aa", RunStyle::default()))
         .max(0.0);
-        Ok(ts)
+        Ok(())
     }
 
     pub fn metrics(&self) -> Metrics {

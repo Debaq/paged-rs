@@ -53,7 +53,7 @@ fn main() {
         justify: true, hyphenate: true, widows: true, debug: false, paragraph_indent: 18.0,
         para_spacing_em: 0.3, smart_quotes: true, scene_break: Default::default(),
         print: Default::default(), scene_image: None, folio_ornaments: ornaments,
-        hanging_punct: false, baseline_grid: false,
+        hanging_punct: false, baseline_grid: false, auto_gutter: None,
     };
 
     let pngs = render_document(&mut ts, &page, &opts, &chapters, &folio, &opening, &[], &[], &[], &[]).unwrap();

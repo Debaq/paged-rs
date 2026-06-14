@@ -21,7 +21,7 @@ fn page(margins: Margins) -> PageConfig {
     PageConfig { width: 620.0, height: 820.0, margin: 56.0, font_size: 18.0, line_height: 26.0, margins }
 }
 fn opts() -> RenderOpts {
-    RenderOpts { justify: true, hyphenate: true, widows: true, debug: false, paragraph_indent: 0.0, para_spacing_em: 0.4, smart_quotes: false, scene_break: Default::default(), print: Default::default(), scene_image: None, folio_ornaments: vec![], hanging_punct: false, baseline_grid: false }
+    RenderOpts { justify: true, hyphenate: true, widows: true, debug: false, paragraph_indent: 0.0, para_spacing_em: 0.4, smart_quotes: false, scene_break: Default::default(), print: Default::default(), scene_image: None, folio_ornaments: vec![], hanging_punct: false, baseline_grid: false, auto_gutter: None }
 }
 fn folio(recto: bool) -> FolioConfig {
     let band = BandConfig { left: FieldKind::None, center: FieldKind::None, right: FieldKind::None, mirror: false };
@@ -162,7 +162,7 @@ fn paginate_specials_dual_numbering_and_render() {
     assert_eq!(ch0.start_number, 1, "el cuerpo reinicia en árabigo 1");
 
     // render_special_pdf produce un PDF real (1 hoja).
-    let pdf = render_special_pdf(&mut ts, &p, &sp_in[0], spans[0].start_number, spans[0].start_physical).unwrap();
+    let pdf = render_special_pdf(&mut ts, &p, &sp_in[0], spans[0].start_number, spans[0].start_physical, [255, 255, 255]).unwrap();
     assert!(pdf.len() > 100 && &pdf[..5] == b"%PDF-", "render_special_pdf debe dar un PDF");
 }
 

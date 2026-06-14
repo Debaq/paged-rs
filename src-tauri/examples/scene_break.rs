@@ -30,7 +30,7 @@ fn main() {
 
     // Modo ornamento "* * *", con aire arriba y abajo.
     let scene_glyph = SceneBreakConfig { style: SceneStyle::Glyph, glyph: "* * *".into(), space_before: 8.0, space_after: 8.0, rule_width_frac: 0.30, image_h: 24.0, image_src: String::new() };
-    let opts = RenderOpts { justify: true, hyphenate: true, widows: true, debug: false, paragraph_indent: 22.0, para_spacing_em: 0.3, smart_quotes: true, scene_break: scene_glyph, print: Default::default(), scene_image: None, folio_ornaments: vec![], hanging_punct: false, baseline_grid: false };
+    let opts = RenderOpts { justify: true, hyphenate: true, widows: true, debug: false, paragraph_indent: 22.0, para_spacing_em: 0.3, smart_quotes: true, scene_break: scene_glyph, print: Default::default(), scene_image: None, folio_ornaments: vec![], hanging_punct: false, baseline_grid: false, auto_gutter: None };
     let pngs = render_document(&mut ts, &page, &opts, &chapters, &folio, &opening, &[], &[], &[], &[]).unwrap();
     std::fs::write("/tmp/scene-glyph.png", &pngs[0].png).unwrap();
     println!("scene glyph: {} hojas ('* * *')", pngs.len());

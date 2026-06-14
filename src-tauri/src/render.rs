@@ -107,6 +107,34 @@ pub struct RenderOpts {
     /// Rejilla de base: engancha las baselines a una grilla de paso `line_height` para que
     /// las líneas coincidan entre páginas enfrentadas. Default false.
     pub baseline_grid: bool,
+    /// Medianil (margen interior) AUTOMÁTICO según el recuento de páginas (tabla KDP tapa
+    /// blanda). Opt-in: `None` deja el medianil manual de `PageConfig.margins.inner`.
+    /// Cuando es `Some`, `paginate`/`render_document_pdf` calculan el recuento, eligen el
+    /// medianil del tramo y re-paginan hasta estabilizar (ver `resolve_kdp_gutter`).
+    pub auto_gutter: Option<KdpGutter>,
+}
+
+/// Medianil (margen interior) automático según el recuento de páginas, siguiendo la tabla
+/// de KDP (tapa blanda). El medianil crece a más páginas porque el lomo "se come" más
+/// interior. El engine es AGNÓSTICO de unidades: `units_per_inch` convierte las pulgadas
+/// de la tabla KDP a las unidades de `PageConfig` (p.ej. un trim de 6" con `width=760` →
+/// `760/6 ≈ 126.7`). Solo afecta `margins.inner`; el exterior/sup/inf no dependen del
+/// recuento (la tabla los fija como mínimos constantes).
+#[derive(Clone, Copy, Debug, serde::Deserialize)]
+pub struct KdpGutter {
+    pub units_per_inch: f32,
+}
+
+/// Medianil KDP en PULGADAS según el nº de páginas (tapa blanda). Constante por tramos:
+/// 24–150 → 0,375"; 151–300 → 0,5"; 301–500 → 0,625"; 501–700 → 0,75"; 701–828 → 0,875".
+fn kdp_gutter_inches(pages: usize) -> f32 {
+    match pages {
+        0..=150 => 0.375,
+        151..=300 => 0.5,
+        301..=500 => 0.625,
+        501..=700 => 0.75,
+        _ => 0.875,
+    }
 }
 
 /// Imagen OWNED (RGBA premultiplicado) para decoraciones a nivel documento (p.ej. la
@@ -1612,6 +1640,17 @@ pub fn render_document_pdf(
     running: &[RunningInput],
     meta: &crate::pdf::DocMeta,
 ) -> Result<Vec<u8>, String> {
+    // Medianil KDP automático (opt-in): resuelve el interior contra el recuento real con
+    // una pasada de sizing del ToC, y a partir de ahí todo usa la página ya ajustada.
+    let page_owned;
+    let page: &PageConfig = if let Some(kdp) = opts.auto_gutter {
+        let toc0 = toc_plan(ts, page, opts, chapters, folio, opening, specials, inserts);
+        let sp0 = sp_pages_with_toc(specials, &toc0);
+        page_owned = resolve_kdp_gutter(ts, page, opts, chapters, folio, opening, &sp0, inserts, kdp);
+        &page_owned
+    } else {
+        page
+    };
     let cfg = flow_cfg(opts, page);
     let toc = toc_plan(ts, page, opts, chapters, folio, opening, specials, inserts);
     let sp_pages = sp_pages_with_toc(specials, &toc);
@@ -1899,7 +1938,44 @@ pub fn paginate(
     // Pasada previa para el ToC (si lo hay) → fija su `page_span`; luego pagina final.
     let plan = toc_plan(ts, page, opts, chapters, folio, opening, specials, inserts);
     let sp_pages = sp_pages_with_toc(specials, &plan);
-    flow_and_spans(ts, page, opts, chapters, folio, opening, &sp_pages, inserts)
+    // Medianil KDP automático (opt-in): ajusta `margins.inner` al recuento real.
+    let resolved_page = match opts.auto_gutter {
+        Some(kdp) => resolve_kdp_gutter(ts, page, opts, chapters, folio, opening, &sp_pages, inserts, kdp),
+        None => *page,
+    };
+    flow_and_spans(ts, &resolved_page, opts, chapters, folio, opening, &sp_pages, inserts)
+}
+
+/// Resuelve el medianil KDP por ITERACIÓN: el medianil cambia el ancho de cuerpo, que
+/// cambia el recuento de páginas, que cambia el tramo de la tabla (dependencia circular,
+/// igual que el flujo de 2 pasos de Word/KDP). Itera hasta punto fijo o tope de pasadas.
+/// Devuelve una COPIA de `page` con `margins.inner` fijado. Cada pasada es un flujo
+/// completo (barato, sin rasterizar) — por eso es opt-in.
+#[allow(clippy::too_many_arguments)]
+fn resolve_kdp_gutter(
+    ts: &mut Typesetter,
+    page: &PageConfig,
+    opts: &RenderOpts,
+    chapters: &[Chapter],
+    folio: &FolioConfig,
+    opening: &OpeningConfig,
+    sp_pages: &[SpecialPage],
+    inserts: &[InsertInput],
+    kdp: KdpGutter,
+) -> PageConfig {
+    let mut p = *page;
+    let mut last = f32::NAN;
+    // 6 pasadas bastan: la tabla tiene 5 tramos; tope evita oscilar en un borde de tramo.
+    for _ in 0..6 {
+        let count = flow_pages(ts, &p, opts, chapters, folio, opening, sp_pages, inserts).len();
+        let gutter = kdp_gutter_inches(count) * kdp.units_per_inch;
+        if (gutter - last).abs() < 0.5 {
+            break;
+        }
+        last = gutter;
+        p.margins.inner = Some(gutter);
+    }
+    p
 }
 
 /// Flujo del documento → lista de `PageLayout`, con la lista de `SpecialPage` YA
@@ -2009,6 +2085,22 @@ pub fn render_chapter(
 mod tests {
     use super::strip_capital_from_runs;
     use crate::engine::{RunStyle, StyledRun};
+
+    #[test]
+    fn kdp_gutter_tiers() {
+        use super::kdp_gutter_inches as g;
+        // Bordes de cada tramo de la tabla KDP (tapa blanda).
+        assert_eq!(g(24), 0.375);
+        assert_eq!(g(150), 0.375);
+        assert_eq!(g(151), 0.5);
+        assert_eq!(g(300), 0.5);
+        assert_eq!(g(301), 0.625);
+        assert_eq!(g(500), 0.625);
+        assert_eq!(g(501), 0.75);
+        assert_eq!(g(700), 0.75);
+        assert_eq!(g(701), 0.875);
+        assert_eq!(g(828), 0.875);
+    }
 
     fn r(t: &str, italic: bool) -> StyledRun {
         StyledRun { text: t.to_string(), style: RunStyle { italic, ..Default::default() } }
