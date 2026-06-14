@@ -1644,15 +1644,18 @@ pub fn render_special_pdf(
     sp: &SpecialInput,
     start_number: i32,
     start_physical: i32,
+    // Color de papel (crema/blanco). El llamador lo trae de `RenderOpts.print` para
+    // que los specials del preview incremental coincidan con los capítulos.
+    paper: [u8; 3],
 ) -> Result<Vec<u8>, String> {
     let recto = folio::number_is_recto(start_physical);
     let img = sp.image.as_ref().map(|im| ImageData { rgba: im.rgba, w: im.w, h: im.h });
-    // El camino incremental de specials no maneja papel/marcas (vienen del documento
-    // entero): papel blanco, sin marcas. Si se necesita, exponerlo aquí también.
-    let ops = special_to_ops(ts, page, &sp.page, img, start_number, recto, true, [255, 255, 255]);
+    // El camino incremental de specials no maneja MARCAS de imprenta (vienen del
+    // documento entero), pero sí respeta el papel para no romper el tono crema.
+    let ops = special_to_ops(ts, page, &sp.page, img, start_number, recto, true, paper);
     let catalog = ts.catalog().clone();
     let fb_path = ts.fallback_path().map(|p| p.to_path_buf());
-    crate::pdf::build_pdf(page.width, page.height, vec![ops], &catalog, [255, 255, 255], None, &crate::pdf::PdfExtras::default(), fb_path.as_deref())
+    crate::pdf::build_pdf(page.width, page.height, vec![ops], &catalog, paper, None, &crate::pdf::PdfExtras::default(), fb_path.as_deref())
 }
 
 /// Núcleo de dibujo PDF compartido por libro-entero y por-capítulo: convierte páginas
