@@ -14,7 +14,7 @@ fn main() {
     let opening = OpeningConfig { enabled: false, sink: 0.0, label_gap: 0.0, show_folio: true, elements: vec![], capital: CapitalConfig { enabled: false, lines: 3, align: CapAlign::Drop, gutter: 8.0, font_size: 60.0, small_caps: ScapsScope::None } };
     let opts = RenderOpts { justify: true, hyphenate: true, widows: true, debug: false, paragraph_indent: 0.0, para_spacing_em: 0.4, smart_quotes: false, scene_break: Default::default(), print: Default::default(), scene_image: None, folio_ornaments: vec![], hanging_punct: false, baseline_grid: false };
     let text = std::iter::repeat(LOREM).take(330).collect::<Vec<_>>().join("\n\n");
-    let chapters: Vec<Chapter> = (0..8).map(|i| Chapter { title: format!("Cap {i}"), text: text.clone(), lang: "es".into(), runs: vec![], section_title: String::new(), group_label: String::new(), show_in_toc: true }).collect();
+    let chapters: Vec<Chapter> = (0..8).map(|i| Chapter { title: format!("Cap {i}"), text: text.clone(), lang: "es".into(), runs: vec![], section_title: String::new(), group_label: String::new(), show_in_toc: true, allow_capital: true }).collect();
     let t = Instant::now();
     let pages = render_document(&mut ts, &page, &opts, &chapters, &folio, &opening, &[], &[], &[], &[]).unwrap();
     println!("LOREM render: {} páginas en {:.0} ms", pages.len(), t.elapsed().as_secs_f64()*1000.0);

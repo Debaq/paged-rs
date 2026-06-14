@@ -1246,9 +1246,15 @@ impl Typesetter {
         body_line_height: f32,
         rgb: (u8, u8, u8),
     ) {
+        // CAPITAL ELEVADA: la base de la mayúscula se sienta en la línea base de SU
+        // PROPIA línea (la 1ª del cuerpo) y la letra crece HACIA ARRIBA. No es un drop
+        // cap: solo la 1ª línea reserva espacio (el hueco es de 1 línea, ver
+        // prepare_chapters), las demás líneas NO se ven afectadas. El tamaño lo da
+        // `font_size`. `drop` ya no aplica (siempre base en la línea propia).
+        let _ = drop;
         let saved = self.scratch.metrics();
         self.scratch
-            .set_metrics(&mut self.font_system, Metrics::new(font_size, font_size * 1.2));
+            .set_metrics(&mut self.font_system, Metrics::new(font_size, font_size * 1.05));
         self.scratch.set_text(&mut self.font_system, letter, Attrs::new(), Shaping::Advanced);
         self.scratch.shape_until_scroll(&mut self.font_system, false);
         let line_y = self
@@ -1257,15 +1263,11 @@ impl Typesetter {
             .next()
             .map(|r| r.line_y)
             .unwrap_or(font_size * 0.8);
-        let cap_h = font_size * 0.70; // altura aproximada de la mayúscula
-        let y_top = if drop {
-            // baseline ≈ base de la última línea (línea N).
-            let baseline = hole.bottom() - body_line_height * 0.22;
-            baseline - line_y
-        } else {
-            // tope de la mayúscula en el tope del bloque (hole.y).
-            hole.y - (line_y - cap_h)
-        };
+        // `hole` ahora es de 1 línea (la 1ª), así que `hole.bottom() − descenso` = la
+        // línea base de esa línea. El origen sube `line_y` (ascendente) para que la
+        // baseline del glifo caiga ahí; lo que sobra del glifo queda por encima.
+        let baseline = hole.bottom() - body_line_height * 0.22;
+        let y_top = baseline - line_y;
         let color = Color::rgb(rgb.0, rgb.1, rgb.2);
         let ox = hole.x.round() as i32;
         let oy = y_top.round() as i32;
@@ -2364,6 +2366,9 @@ pub struct Canvas {
     pub w: u32,
     pub h: u32,
     pub px: Vec<u8>,
+    /// Recorte activo (en px de hoja). Si `Some`, todo escritor de píxeles ignora
+    /// lo que cae fuera. Se usa para clampear inserts al área imprimible.
+    pub clip: Option<Rectf>,
 }
 
 /// object-fit:contain → mayor rect con aspecto-imagen que cabe DENTRO de `dst`,
@@ -2401,7 +2406,7 @@ impl Canvas {
             chunk[2] = b;
             chunk[3] = 255;
         }
-        Canvas { w, h, px }
+        Canvas { w, h, px, clip: None }
     }
 
     /// Rellena un rectángulo con color opaco (recortado al lienzo).
@@ -2499,6 +2504,9 @@ impl Canvas {
         if x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 {
             return;
         }
+        if !self.in_clip(x, y) {
+            return;
+        }
         let i = ((y as u32 * self.w + x as u32) * 4) as usize;
         let inv = 255 - a as u32;
         self.px[i] = (r as u32 + self.px[i] as u32 * inv / 255).min(255) as u8;
@@ -2517,8 +2525,22 @@ impl Canvas {
     }
 
     #[inline]
+    /// ¿El píxel (x,y) está dentro del recorte activo? Sin recorte → siempre true.
+    fn in_clip(&self, x: i32, y: i32) -> bool {
+        match self.clip {
+            None => true,
+            Some(c) => {
+                let (xf, yf) = (x as f32, y as f32);
+                xf >= c.x && yf >= c.y && xf < c.x + c.w && yf < c.y + c.h
+            }
+        }
+    }
+
     fn put(&mut self, x: i32, y: i32, r: u8, g: u8, b: u8) {
         if x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 {
+            return;
+        }
+        if !self.in_clip(x, y) {
             return;
         }
         let i = ((y as u32 * self.w + x as u32) * 4) as usize;

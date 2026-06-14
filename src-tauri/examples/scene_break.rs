@@ -26,7 +26,7 @@ fn main() {
 
     // El texto del capítulo trae separadores como párrafos sueltos: *** y ---
     let text = format!("{A}\n\n***\n\n{B}\n\n---\n\n{C}");
-    let chapters = vec![Chapter { title: "Capítulo".into(), text, lang: "es".into(), runs: vec![], section_title: String::new(), group_label: String::new(), show_in_toc: true }];
+    let chapters = vec![Chapter { title: "Capítulo".into(), text, lang: "es".into(), runs: vec![], section_title: String::new(), group_label: String::new(), show_in_toc: true, allow_capital: true }];
 
     // Modo ornamento "* * *", con aire arriba y abajo.
     let scene_glyph = SceneBreakConfig { style: SceneStyle::Glyph, glyph: "* * *".into(), space_before: 8.0, space_after: 8.0, rule_width_frac: 0.30, image_h: 24.0, image_src: String::new() };

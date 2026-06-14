@@ -16,7 +16,7 @@ fn main() {
     let opening = OpeningConfig { enabled: false, sink: 0.0, label_gap: 0.0, show_folio: true, elements: vec![], capital: CapitalConfig { enabled: false, lines: 3, align: CapAlign::Drop, gutter: 8.0, font_size: 60.0, small_caps: ScapsScope::None } };
     let opts = RenderOpts { justify: true, hyphenate: true, widows: true, debug: true, paragraph_indent: 0.0, para_spacing_em: 0.4, smart_quotes: false, scene_break: Default::default(), print: Default::default(), scene_image: None, folio_ornaments: vec![], hanging_punct: false, baseline_grid: false };
     let text = std::iter::repeat(LOREM).take(40).collect::<Vec<_>>().join("\n\n");
-    let chapters = vec![Chapter { title: "Uno".into(), text, lang: "es".into(), runs: vec![], section_title: String::new(), group_label: String::new(), show_in_toc: true }];
+    let chapters = vec![Chapter { title: "Uno".into(), text, lang: "es".into(), runs: vec![], section_title: String::new(), group_label: String::new(), show_in_toc: true, allow_capital: true }];
 
     let mut fr = FrameSpec { style: FrameStyle::Scotch, offset: 8.0, thin: 1.5, thick: 4.0, sep: 3.0, thick_outside: true, bracket_len: 40.0, color: [35, 35, 42] };
     let spec = ImageSpec { mode: ImageMode::Box, position: 5, w: 240.0, h: 180.0, pad_x: 0.0, pad_y: 0.0, gutter: Gutter::uniform(14.0), frame: fr, caption_side: CaptionSide::None, object_fit: ObjectFit::Fill, stack_dir: Default::default(), stack_gap: 16.0 };

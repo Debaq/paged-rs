@@ -36,7 +36,7 @@ fn main() {
     let chapters: Vec<Chapter> = (0..4)
         .map(|i| {
             let arc = if i < 2 { "Primer arco" } else { "Segundo arco" };
-            Chapter { title: format!("Capítulo {}", i + 1), text: body.clone(), lang: "es".into(), runs: vec![], section_title: arc.into(), group_label: arc.into(), show_in_toc: true }
+            Chapter { title: format!("Capítulo {}", i + 1), text: body.clone(), lang: "es".into(), runs: vec![], section_title: arc.into(), group_label: arc.into(), show_in_toc: true, allow_capital: true }
         })
         .collect();
 

@@ -84,9 +84,9 @@ fn main() {
     let ch1_text = format!("{runs_text}\n\n{body}");
 
     let chapters = vec![
-        Chapter { title: "Estilos en línea".into(), text: ch1_text, lang: "es".into(), runs, section_title: String::new(), group_label: String::new(), show_in_toc: true },
-        Chapter { title: "Imágenes".into(), text: body.clone(), lang: "es".into(), runs: vec![], section_title: String::new(), group_label: String::new(), show_in_toc: true },
-        Chapter { title: "Silueta".into(), text: body.clone(), lang: "es".into(), runs: vec![], section_title: String::new(), group_label: String::new(), show_in_toc: true },
+        Chapter { title: "Estilos en línea".into(), text: ch1_text, lang: "es".into(), runs, section_title: String::new(), group_label: String::new(), show_in_toc: true, allow_capital: true },
+        Chapter { title: "Imágenes".into(), text: body.clone(), lang: "es".into(), runs: vec![], section_title: String::new(), group_label: String::new(), show_in_toc: true, allow_capital: true },
+        Chapter { title: "Silueta".into(), text: body.clone(), lang: "es".into(), runs: vec![], section_title: String::new(), group_label: String::new(), show_in_toc: true, allow_capital: true },
     ];
 
     let opts = RenderOpts { justify: true, hyphenate: true, widows: true, debug: false, paragraph_indent: 0.0, para_spacing_em: 0.4, smart_quotes: false, scene_break: Default::default(), print: Default::default(), scene_image: None, folio_ornaments: vec![], hanging_punct: false, baseline_grid: false };

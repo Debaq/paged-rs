@@ -48,6 +48,7 @@ fn chapters(n: usize) -> Vec<Chapter> {
             section_title: String::new(),
             group_label: String::new(),
             show_in_toc: true,
+            allow_capital: true,
         })
         .collect()
 }

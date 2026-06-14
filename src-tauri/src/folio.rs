@@ -172,6 +172,11 @@ pub struct Chapter {
     /// (compat). Lo usa el adapter para excluir matter (prólogo/epílogo) cuando se pide.
     #[serde(default = "default_true")]
     pub show_in_toc: bool,
+    /// Si false, este capítulo NO lleva la letra capital aunque la opción esté activa.
+    /// Default true (compat). El adapter lo apaga para matter no-narrativo (otros libros,
+    /// agradecimientos, sobre el autor…): la capital es un recurso de apertura narrativa.
+    #[serde(default = "default_true")]
+    pub allow_capital: bool,
 }
 
 fn default_lang() -> String {

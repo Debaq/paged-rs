@@ -41,7 +41,7 @@ fn main() {
     let opts = RenderOpts { justify: true, hyphenate: true, widows: true, debug: false, paragraph_indent: 0.0, para_spacing_em: 0.4, smart_quotes: false, scene_break: Default::default(), print: Default::default(), scene_image: None, folio_ornaments: vec![], hanging_punct: false, baseline_grid: false };
 
     let text = std::iter::repeat(LOREM).take(8).collect::<Vec<_>>().join("\n\n");
-    let chapters: Vec<Chapter> = (0..3).map(|i| Chapter { title: format!("Capítulo {}", i + 1), text: text.clone(), lang: "es".into(), runs: vec![], section_title: String::new(), group_label: String::new(), show_in_toc: true }).collect();
+    let chapters: Vec<Chapter> = (0..3).map(|i| Chapter { title: format!("Capítulo {}", i + 1), text: text.clone(), lang: "es".into(), runs: vec![], section_title: String::new(), group_label: String::new(), show_in_toc: true, allow_capital: true }).collect();
 
     // Portada ILUSTRADA: imagen a sangre con título encima.
     let cover_img = "e785d71c-6a99-4dad-8819-03be096f8ab7.png";

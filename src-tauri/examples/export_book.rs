@@ -30,9 +30,9 @@ fn main() {
 
     let body = "Lorem ipsum dolor sit amet.\n\nOtro párrafo del cuerpo del capítulo para dar volumen.";
     let chapters = vec![
-        Chapter { title: "Capítulo 1".into(), text, lang: "es".into(), runs, section_title: "Primer arco".into(), group_label: "Primer arco".into(), show_in_toc: true },
-        Chapter { title: "Capítulo 2".into(), text: body.into(), lang: "es".into(), runs: vec![], section_title: "Primer arco".into(), group_label: "Primer arco".into(), show_in_toc: true },
-        Chapter { title: "Capítulo 3".into(), text: body.into(), lang: "es".into(), runs: vec![], section_title: "Segundo arco".into(), group_label: "Segundo arco".into(), show_in_toc: true },
+        Chapter { title: "Capítulo 1".into(), text, lang: "es".into(), runs, section_title: "Primer arco".into(), group_label: "Primer arco".into(), show_in_toc: true, allow_capital: true },
+        Chapter { title: "Capítulo 2".into(), text: body.into(), lang: "es".into(), runs: vec![], section_title: "Primer arco".into(), group_label: "Primer arco".into(), show_in_toc: true, allow_capital: true },
+        Chapter { title: "Capítulo 3".into(), text: body.into(), lang: "es".into(), runs: vec![], section_title: "Segundo arco".into(), group_label: "Segundo arco".into(), show_in_toc: true, allow_capital: true },
     ];
 
     let epub = export_epub(&meta, &chapters).unwrap();

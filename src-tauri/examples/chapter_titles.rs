@@ -45,7 +45,7 @@ fn main() {
     let opts = RenderOpts { justify: true, hyphenate: true, widows: true, debug: false, paragraph_indent: 22.0, para_spacing_em: 0.4, smart_quotes: true, scene_break: Default::default(), print: Default::default(), scene_image: None, folio_ornaments: vec![], hanging_punct: false, baseline_grid: false };
 
     let text = std::iter::repeat(LOREM).take(10).collect::<Vec<_>>().join("\n\n");
-    let chapters: Vec<Chapter> = (0..2).map(|i| Chapter { title: format!("El título {}", i + 1), text: text.clone(), lang: "es".into(), runs: vec![], section_title: String::new(), group_label: String::new(), show_in_toc: true }).collect();
+    let chapters: Vec<Chapter> = (0..2).map(|i| Chapter { title: format!("El título {}", i + 1), text: text.clone(), lang: "es".into(), runs: vec![], section_title: String::new(), group_label: String::new(), show_in_toc: true, allow_capital: true }).collect();
 
     let pngs = render_document(&mut ts, &page, &opts, &chapters, &folio, &opening, &[], &[], &[], &[]).unwrap();
     for (i, p) in pngs.iter().enumerate() {

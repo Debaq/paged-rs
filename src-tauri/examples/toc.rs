@@ -49,6 +49,7 @@ fn main() {
                 section_title: arc.into(),
                 group_label: arc.into(),
                 show_in_toc: true,
+                allow_capital: true,
             });
         }
     }

@@ -622,6 +622,10 @@ fn render_one(
 
     // Cada inserto de la hoja: si tiene píxeles, los dibuja (con su object-fit),
     // INDEPENDIENTE de si tiene silueta. Sin píxeles → relleno+marco placeholder.
+    // Recorte al área imprimible: lo que la imagen/caja excede los márgenes queda
+    // oculto (vale para todos los modos, incluido bleed). Se restaura tras el loop
+    // para no afectar texto/folio.
+    canvas.clip = Some(page.printable_rect());
     for ins in page_inserts {
         let v = ins.placement.visual;
         match ins.image {
@@ -635,6 +639,7 @@ fn render_one(
             }
         }
     }
+    canvas.clip = None;
 
     ts.paint(&mut canvas, main_pls);
     // Filetes de separador de escena (SceneStyle::Line): reglas finas centradas.
@@ -907,7 +912,7 @@ fn prepare_chapters(
         let mut first_page_body_top = body_top;
         if opening.enabled {
             first_page_body_top = body_top + opening.sink + rot_h + opening.label_gap;
-            if opening.capital.enabled {
+            if opening.capital.enabled && c.allow_capital {
                 if let Some(ch) = c.text.chars().next() {
                     let cap = ch.to_string();
                     flow_text = c.text[cap.len()..].trim_start().to_string();
@@ -918,7 +923,11 @@ fn prepare_chapters(
                         flow_runs = strip_capital_from_runs(&c.runs, cap.len());
                     }
                     let cap_w = ts.capital_width(&cap, opening.capital.font_size);
-                    let hh = opening.capital.lines.max(1) as f32 * page.line_height;
+                    // Capital ELEVADA (no drop): el hueco es de 1 sola línea — solo la 1ª
+                    // línea del cuerpo reserva el ancho de la mayúscula; las demás NO se
+                    // afectan. La letra crece hacia arriba (la dibuja draw_capital), fuera
+                    // del flujo. `capital.lines` ya no define el alto del hueco.
+                    let hh = page.line_height;
                     capital_hole = Some(Rectf { x: body_left, y: first_page_body_top, w: cap_w + opening.capital.gutter, h: hh });
                     capital_letter = Some(cap);
                     scaps = match opening.capital.small_caps {
@@ -1257,7 +1266,8 @@ fn runs_from_placements(ts: &mut Typesetter, pls: &[Placement], body_fs: f32, co
     }
 }
 
-/// 4 rects finos (1px) que dibujan el borde del rect imprimible (guía gris).
+/// 4 rects finos (1px) que dibujan el borde del rect imprimible (guía gris). Solo
+/// preview: el PDF de exportar a imprenta no lleva guías.
 fn border_rects(pr: &Rectf, out: &mut Vec<RectFill>) {
     out.push(RectFill { x: pr.x, y: pr.y, w: pr.w, h: 1.0, color: BORDER_INK });
     out.push(RectFill { x: pr.x, y: pr.bottom() - 1.0, w: pr.w, h: 1.0, color: BORDER_INK });
@@ -1298,31 +1308,46 @@ fn unpremultiply(rgba: &[u8]) -> Vec<u8> {
 const PLACEHOLDER_INK: [u8; 4] = [70, 130, 180, 255];
 
 /// Dibuja un inserto (imagen|placeholder + marco) en las capas PDF de la hoja.
-fn insert_to_ops(ins: &Resolved, ops: &mut PageOps) {
+fn insert_to_ops(ins: &Resolved, page: &PageConfig, ops: &mut PageOps) {
     let v = ins.placement.visual;
+    // Recorte al área imprimible: la parte de la caja/imagen fuera de los márgenes
+    // queda oculta (todos los modos, incl. bleed). Intersecta la caja con el rect
+    // imprimible; si no hay solape, no se dibuja.
+    let pr = page.printable_rect();
+    let clip_box = |r: Rectf| -> Option<(f32, f32, f32, f32)> {
+        let x0 = r.x.max(pr.x);
+        let y0 = r.y.max(pr.y);
+        let x1 = (r.x + r.w).min(pr.x + pr.w);
+        let y1 = (r.y + r.h).min(pr.y + pr.h);
+        if x1 <= x0 || y1 <= y0 { None } else { Some((x0, y0, x1 - x0, y1 - y0)) }
+    };
     match &ins.image {
         Some(img) => {
             use crate::layout::ObjectFit;
-            let (dst, clip) = match ins.object_fit {
+            let dst = match ins.object_fit {
                 // Encaja entero respetando aspecto (letterbox).
-                ObjectFit::Contain => (fit_inside(&v, img.w, img.h), None),
+                ObjectFit::Contain => fit_inside(&v, img.w, img.h),
                 // Estira al rect completo (histórico).
-                ObjectFit::Fill => (v, None),
-                // Llena la caja respetando aspecto: escala para cubrir, centra y recorta (clip).
+                ObjectFit::Fill => v,
+                // Llena la caja respetando aspecto: escala para cubrir y centra.
                 ObjectFit::Cover => {
                     let scale = (v.w / img.w as f32).max(v.h / img.h as f32);
                     let (dw, dh) = (img.w as f32 * scale, img.h as f32 * scale);
-                    let cover = Rectf { x: v.x + (v.w - dw) / 2.0, y: v.y + (v.h - dh) / 2.0, w: dw, h: dh };
-                    (cover, Some((v.x, v.y, v.w, v.h)))
+                    Rectf { x: v.x + (v.w - dw) / 2.0, y: v.y + (v.h - dh) / 2.0, w: dw, h: dh }
                 }
             };
-            ops.images.push(crate::pdf::ImageDraw {
-                x: dst.x, y: dst.y, w: dst.w, h: dst.h,
-                rgba: unpremultiply(img.rgba), iw: img.w, ih: img.h, clip,
-            });
+            // El clip recorta el cover sobrante Y lo que excede el imprimible a la vez.
+            if let Some(clip) = clip_box(v) {
+                ops.images.push(crate::pdf::ImageDraw {
+                    x: dst.x, y: dst.y, w: dst.w, h: dst.h,
+                    rgba: unpremultiply(img.rgba), iw: img.w, ih: img.h, clip: Some(clip),
+                });
+            }
         }
         None => {
-            ops.under_rects.push(RectFill { x: v.x, y: v.y, w: v.w, h: v.h, color: PLACEHOLDER_INK });
+            if let Some((cx, cy, cw, ch)) = clip_box(v) {
+                ops.under_rects.push(RectFill { x: cx, y: cy, w: cw, h: ch, color: PLACEHOLDER_INK });
+            }
         }
     }
     // Marco encima de la imagen (mismo trazado que el camino PNG, vía RectSink).
@@ -1598,7 +1623,7 @@ pub fn render_document_pdf(
     };
     layout_captions(ts, page, inserts, &mut resolved);
 
-    pdfize_pages(ts, page, chapters, folio, opening, specials, running, &preps, &resolved, &pages, folio.number_start, folio.number_start, page_overrides, &opts.print, toc.as_ref(), opts.scene_image.as_ref(), &opts.folio_ornaments, Some(meta))
+    pdfize_pages(ts, page, chapters, folio, opening, specials, running, &preps, &resolved, &pages, folio.number_start, folio.number_start, page_overrides, &opts.print, toc.as_ref(), opts.scene_image.as_ref(), &opts.folio_ornaments, Some(meta), true)
 }
 
 /// Renderiza UN capítulo a su propio PDF, como si arrancara en el folio `start_number`.
@@ -1627,7 +1652,7 @@ pub fn render_chapter_pdf(
         ts.flow_document(page, &geom, cfg, body_top, body_bottom, &chapflows, &[], &opts.scene_break, folio.chapter_start_recto, start_physical)
     };
     layout_captions(ts, page, inserts, &mut resolved);
-    pdfize_pages(ts, page, chapters, folio, opening, &[], &[], &preps, &resolved, &pages, start_number, start_physical, &[], &opts.print, None, opts.scene_image.as_ref(), &opts.folio_ornaments, None)
+    pdfize_pages(ts, page, chapters, folio, opening, &[], &[], &preps, &resolved, &pages, start_number, start_physical, &[], &opts.print, None, opts.scene_image.as_ref(), &opts.folio_ornaments, None, false)
 }
 
 /// Renderiza UNA página especial (front/back matter) a su propio PDF de 1 hoja, como
@@ -1681,8 +1706,13 @@ fn pdfize_pages(
     scene_image: Option<&SceneImage>,
     folio_ornaments: &[FolioOrnament],
     meta: Option<&crate::pdf::DocMeta>,
+    // true = PDF de EXPORTAR a imprenta: papel blanco forzado y SIN guías del área
+    // imprimible. false = PDF de PREVIEW (canvas vía pdf.js): respeta el papel crema y
+    // dibuja la guía gris del área. Mismo pipeline, distinta presentación.
+    for_print: bool,
 ) -> Result<Vec<u8>, String> {
-    let paper = print.paper_color;
+    // Imprenta ignora el crema (siempre blanco); el preview lo respeta.
+    let paper = if for_print { [255u8, 255, 255] } else { print.paper_color };
     // Mapa capítulo → (índice de hoja, y del cuerpo) de su PRIMERA hoja de arranque. Base
     // del outline (marcadores) y del destino de los enlaces del índice. Pre-pasada: el ToC
     // (front matter) se dibuja antes que los capítulos a los que apunta.
@@ -1731,9 +1761,11 @@ fn pdfize_pages(
         }
         let pr = page.body_rect(recto);
         let mut ops = PageOps::default();
-        // Fondo de papel (toda la hoja) + borde imprimible.
+        // Fondo de papel (toda la hoja) + guía del área imprimible (solo preview).
         ops.under_rects.push(RectFill { x: 0.0, y: 0.0, w: page.width, h: page.height, color: [paper[0], paper[1], paper[2], 255] });
-        border_rects(&pr, &mut ops.under_rects);
+        if !for_print {
+            border_rects(&pr, &mut ops.under_rects);
+        }
 
         // Motivos repetidos (fondo) + insertos de esta hoja. Las blancas no llevan.
         let running_res = running_for_page(running, page, pl, physical, recto);
@@ -1742,7 +1774,7 @@ fn pdfize_pages(
             page_inserts.extend(resolved.iter().filter(|r| r.page == physical));
         }
         for ins in &page_inserts {
-            insert_to_ops(ins, &mut ops);
+            insert_to_ops(ins, page, &mut ops);
         }
 
         // Folios: se omiten en apertura (si !show_folio) y en hojas con override no_folio.

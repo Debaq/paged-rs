@@ -20,8 +20,8 @@ fn chapters() -> Vec<Chapter> {
     ];
     let text: String = runs.iter().map(|r| r.text.as_str()).collect();
     vec![
-        Chapter { title: "Uno".into(), text, lang: "es".into(), runs, section_title: "Parte I".into(), group_label: "Parte I".into(), show_in_toc: true },
-        Chapter { title: "Dos".into(), text: "Cuerpo.".into(), lang: "es".into(), runs: vec![], section_title: "Parte II".into(), group_label: "Parte II".into(), show_in_toc: true },
+        Chapter { title: "Uno".into(), text, lang: "es".into(), runs, section_title: "Parte I".into(), group_label: "Parte I".into(), show_in_toc: true, allow_capital: true },
+        Chapter { title: "Dos".into(), text: "Cuerpo.".into(), lang: "es".into(), runs: vec![], section_title: "Parte II".into(), group_label: "Parte II".into(), show_in_toc: true, allow_capital: true },
     ]
 }
 
@@ -110,7 +110,7 @@ fn export_new_inline_styles_and_headings() {
         StyledRun { text: ".\n\n[keep]\n\n[h3] Sub menor\n\nCuerpo final.\n\n[endkeep]".into(), style: RunStyle::default() },
     ];
     let text: String = runs.iter().map(|r| r.text.as_str()).collect();
-    let chs = vec![Chapter { title: "Uno".into(), text, lang: "es".into(), runs, section_title: String::new(), group_label: String::new(), show_in_toc: true }];
+    let chs = vec![Chapter { title: "Uno".into(), text, lang: "es".into(), runs, section_title: String::new(), group_label: String::new(), show_in_toc: true, allow_capital: true }];
 
     let epub = export_epub(&meta(), &chs).unwrap();
     let ch1 = entry(&epub, "OEBPS/ch001.xhtml");
