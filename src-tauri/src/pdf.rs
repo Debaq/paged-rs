@@ -35,6 +35,10 @@ pub struct TextRun {
     pub italic: bool,
     pub color: [u8; 3],
     pub fallback: bool,
+    /// Caja de recorte (x,y,w,h) en px del trim. `Some` limita el dibujo del run a esa caja
+    /// (líder de puntos del ToC: el ancho real del glifo puede exceder lo medido y cruzaría
+    /// el folio). `None` = sin recorte (caso normal).
+    pub clip: Option<(f32, f32, f32, f32)>,
 }
 
 /// Rect relleno (fondo, marco, folio-band, overlay…). Alpha en `color[3]` para blends.
@@ -144,6 +148,12 @@ pub struct Marks {
 /// Pad fijo entre la punta de las crop marks y el borde físico del PDF.
 const MARK_PAD: f32 = 6.0;
 
+/// px@96 (unidad interna del motor) → pt@72 (unidad de usuario del PDF). El motor maqueta
+/// TODO en px @96dpi (modelo CSS: `MM_TO_PX = 96/25.4`, `PT_TO_PX = 96/72`). Un PDF mide en
+/// puntos (1/72"), así que emitir los px como puntos inflaba la página ×96/72 ≈ 1.333 (p.ej.
+/// 133.35×203.2 mm salía 178×271 mm). Escalamos el MediaBox y todo el contenido por 0.75.
+const PX_TO_PT: f32 = 72.0 / 96.0;
+
 /// Metadatos del documento PDF (info dict + XMP): título/autor(es)/asunto/keywords/idioma.
 /// Todo opcional — un campo vacío se omite. `#[serde(default)]` ⇒ cualquier campo ausente
 /// en el JSON cae a vacío. El productor ("paged-rs") se fija siempre.
@@ -206,9 +216,15 @@ pub fn build_pdf(w: f32, h: f32, pages: Vec<PageOps>, cat: &FontCatalog, paper: 
     let (media_w, media_h) = (w + 2.0 * m, h + 2.0 * m);
 
     for (page_index, pg) in pages.into_iter().enumerate() {
-        let settings = PageSettings::from_wh(media_w, media_h).ok_or("tamaño de página inválido")?;
+        // MediaBox en PUNTOS PDF (px@96 × 0.75). El contenido se dibuja en px y se escala con
+        // un transform raíz, así toda la geometría/tipografía queda en la unidad correcta.
+        let settings = PageSettings::from_wh(media_w * PX_TO_PT, media_h * PX_TO_PT)
+            .ok_or("tamaño de página inválido")?;
         let mut page = doc.start_page_with(settings);
         let mut surface = page.surface();
+        // Transform raíz px@96 → pt@72. Envuelve TODO el dibujo de la hoja (papel, contenido
+        // y marcas); se hace pop justo antes de `finish`.
+        surface.push_transform(&Transform::from_scale(PX_TO_PT, PX_TO_PT));
 
         // Con marcas: el papel cubre trim + sangrado (lo que se imprime y se corta a
         // sangre). Fuera del bleed el sustrato queda blanco (zona de marcas).
@@ -249,18 +265,26 @@ pub fn build_pdf(w: f32, h: f32, pages: Vec<PageOps>, cat: &FontCatalog, paper: 
                 (true, Some(f)) => f.clone(),
                 _ => faces.pick(t.bold, t.italic).clone(),
             };
+            let clip_path = t.clip.and_then(|(cx, cy, cw, ch)| rect_path(cx, cy, cw, ch));
+            if let Some(ref p) = clip_path {
+                surface.push_clip_path(p, &FillRule::default());
+            }
             surface.draw_text(Point::from_xy(t.x, t.baseline), face, t.size, &t.text, false, TextDirection::Auto);
+            if clip_path.is_some() {
+                surface.pop();
+            }
         }
         for r in &pg.over_rects {
             draw_rect(&mut surface, r);
         }
         surface.pop();
 
-        // Marcas en coordenadas de medios (fuera del trim).
+        // Marcas en coordenadas de medios (fuera del trim) — aún en px, bajo el scale raíz.
         if let Some(mk) = marks {
             draw_marks(&mut surface, &faces, w, h, m, mk);
         }
 
+        surface.pop(); // scale raíz px→pt
         surface.finish();
 
         // Enlaces internos que salen de ESTA hoja (índice clicable, "ver pág. X"): rect en
@@ -268,8 +292,9 @@ pub fn build_pdf(w: f32, h: f32, pages: Vec<PageOps>, cat: &FontCatalog, paper: 
         // el flip a coords PDF internamente, así que se pasa todo en convención top-left.
         for ln in extras.links.iter().filter(|l| l.from_page == page_index) {
             let (lx, ly, lw, lh) = ln.rect;
-            let Some(rect) = Rect::from_xywh(lx + m, ly + m, lw, lh) else { continue };
-            let dest = XyzDestination::new(ln.to_page, Point::from_xy(m, ln.to_y + m));
+            // Las anotaciones NO heredan el transform del surface → escalar px→pt a mano.
+            let Some(rect) = Rect::from_xywh((lx + m) * PX_TO_PT, (ly + m) * PX_TO_PT, lw * PX_TO_PT, lh * PX_TO_PT) else { continue };
+            let dest = XyzDestination::new(ln.to_page, Point::from_xy(m * PX_TO_PT, (ln.to_y + m) * PX_TO_PT));
             page.add_annotation(Annotation::new_link(
                 LinkAnnotation::new(rect, Target::Destination(dest.into())),
                 None,
@@ -305,7 +330,8 @@ pub fn build_pdf(w: f32, h: f32, pages: Vec<PageOps>, cat: &FontCatalog, paper: 
         let mut outline = Outline::new();
         let mut group: Option<OutlineNode> = None;
         for b in &extras.bookmarks {
-            let dest = XyzDestination::new(b.page, Point::from_xy(m, b.y + m));
+            // Destino del outline en pt (px→pt), igual que los links.
+            let dest = XyzDestination::new(b.page, Point::from_xy(m * PX_TO_PT, (b.y + m) * PX_TO_PT));
             let node = OutlineNode::new(b.title.clone(), dest);
             if b.level == 0 {
                 if let Some(g) = group.take() {

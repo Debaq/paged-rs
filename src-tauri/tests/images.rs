@@ -71,7 +71,7 @@ fn render_one_insert(image: Option<ImageData>, sil: Option<SilParams>) -> (Pixma
     let spec = box_spec();
     let visual = place_image(&page, &spec, true).visual;
     let mut ts = Typesetter::new(page.font_size, page.line_height);
-    let chapters = vec![Chapter { title: "T".into(), text: BODY.into(), lang: "es".into(), runs: vec![], section_title: String::new(), group_label: String::new(), show_in_toc: true, allow_capital: true }];
+    let chapters = vec![Chapter { title: "T".into(), text: BODY.into(), lang: "es".into(), runs: vec![], section_title: String::new(), group_label: String::new(), show_in_toc: true, allow_capital: true, opening_number: None, opening_unnumbered: false }];
     let opts = RenderOpts { justify: true, hyphenate: true, widows: true, debug: false, paragraph_indent: 0.0, para_spacing_em: 0.4, smart_quotes: false, scene_break: Default::default(), print: Default::default(), scene_image: None, folio_ornaments: vec![], hanging_punct: false, baseline_grid: false, auto_gutter: None };
     let inserts = vec![InsertInput { page: 1, spec, caption: String::new(), columns: false, image, sil }];
     let pages = render_document(&mut ts, &page, &opts, &chapters, &folio_off(), &opening_off(), &[], &inserts, &[], &[]).unwrap();

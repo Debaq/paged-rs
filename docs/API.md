@@ -25,7 +25,7 @@ Funciones de alto nivel que una app Rust llamaría directo (sin pasar por Tauri)
 | `render_document_pdf(...same..., meta)` | `render.rs:1353` | `Vec<u8>` | Render PDF vectorial (krilla), un archivo. `meta:&DocMeta` añade metadatos + outline + enlaces (§1.10) |
 | `render_chapter_pdf(ts, page, opts, chapter, folio, opening, inserts, start_number, start_physical)` | `render.rs` | `Vec<u8>` | UN capítulo a PDF (render incremental) |
 | `paginate(ts, page, opts, chapters, folio, opening, specials, inserts)` | `render.rs:1561` | `Vec<ChapterSpan>` | Layout barato sin dibujar → offsets por capítulo (incluye el `page_span` real del ToC) |
-| `export_epub(meta, chapters)` / `export_docx(meta, chapters)` | `export.rs` | `Vec<u8>` | Exportación REFLOWABLE (no paginada) a EPUB 3 / Word (§1.9) |
+| `export_epub` / `export_docx` / `export_odt` (+ `*_styled` con `DocStyle`) | `export.rs` | `Vec<u8>` | Exportación REFLOWABLE (no paginada) a EPUB 3 / Word / OpenDocument (§1.9, §1.9b) |
 
 Tipos de E/S de estas funciones:
 
@@ -212,22 +212,55 @@ sangrado/corte/registro/barras/slug en el margen. Vive en `RenderOpts.print` y s
 el JSON `RenderReq.print` (§2.11). (Distinto de la **guía gris** del área imprimible, que es
 solo del preview.)
 
-## 1.9 Exportación reflowable: EPUB / DOCX (`export.rs`)
+## 1.9 Exportación reflowable: EPUB / DOCX / ODT (`export.rs`)
 
 | Símbolo | Dónde | Rol |
 |---|---|---|
 | `export_epub(meta, chapters)` | `export.rs` | `Vec<u8>` con un `.epub` (EPUB 3 reflowable) |
-| `export_docx(meta, chapters)` | `export.rs` | `Vec<u8>` con un `.docx` (Word, OOXML) |
+| `export_docx(meta, chapters)` | `export.rs` | `.docx` (Word, OOXML) con el estilo por defecto (libro 6×9") |
+| `export_docx_styled(meta, chapters, &DocStyle)` | `export.rs` | `.docx` cableando hoja/fuente/flujo/folio reales (§1.9b) |
+| `export_odt(meta, chapters)` | `export.rs` | `.odt` (OpenDocument, OASIS) con el estilo por defecto |
+| `export_odt_styled(meta, chapters, &DocStyle)` | `export.rs` | `.odt` con `DocStyle` (mismo que DOCX; embebido EN PLANO, sin ofuscación) |
 | `BookMeta` | `export.rs` | `title`, `author`, `language`, `identifier` (vacío = se deriva), `cover:Option<Cover>` |
-| `Cover` | `export.rs` | Portada EPUB: `bytes` (PNG/JPEG) + `mime`. DOCX la ignora |
+| `Cover` | `export.rs` | Portada EPUB: `bytes` (PNG/JPEG) + `mime`. DOCX/ODT la ignoran |
 
 Ruta SEPARADA del paginador: generan desde el MODELO DE ENTRADA (`Chapter` + `runs` +
 `group_label`), NO desde `PageLayout` (que son coordenadas fijas). No hay paginación ni saltos
-fijos — el lector/Word recompone. Mapeo: párrafos por `\n\n`; `runs` → `<strong>/<em>/<u>/<s>`
-(EPUB) o `<w:b/>/<w:i/>/<w:u/>/<w:strike/>` (DOCX); párrafos de solo separadores (`***`/`---`)
-→ corte de escena; `Chapter.group_label` → encabezado de grupo + agrupación del índice
-(`nav.xhtml` en EPUB, `Heading1` en DOCX). EPUB admite **portada** (`BookMeta.cover`); las
-imágenes EN EL CUERPO aún no (el modelo de capítulo no marca imágenes inline).
+fijos — el lector/Word/LibreOffice recompone. Mapeo: párrafos por `\n\n`; `runs` →
+`<strong>/<em>/<u>/<s>` (EPUB), `<w:b/>/<w:i/>/<w:u/>/<w:strike/>` (DOCX) o spans con
+`fo:font-weight/style` + `style:text-*` (ODT); super/sub/color/highlight también mapean en los
+tres; párrafos de solo separadores (`***`/`---`) → corte de escena; `Chapter.group_label` →
+encabezado de grupo + agrupación del índice (`nav.xhtml` en EPUB, `Heading1`/`Heading_20_1` en
+DOCX/ODT). Cada capítulo (salvo el primero) ARRANCA EN PÁGINA NUEVA en DOCX/ODT
+(`pageBreakBefore` / `fo:break-before` en el título). EPUB admite **portada** (`BookMeta.cover`);
+las imágenes EN EL CUERPO aún no (el modelo de capítulo no marca imágenes inline).
+
+## 1.9b `DocStyle`: hoja, fuente, flujo y folio para DOCX/ODT (`export.rs`)
+
+EPUB es puro reflow (sin geometría), pero Word y LibreOffice SÍ tienen tamaño de hoja, márgenes,
+fuente por defecto y folio. `DocStyle` los cablea para que el `.docx`/`.odt` se parezca al PDF y
+no salga "solo texto". Unidades de ENTRADA en **px@96** (igual que el motor); el módulo convierte
+a twips/half-points (DOCX) o cm/pt (ODT).
+
+| Constructor / builder | Rol |
+|---|---|
+| `DocStyle::default()` | Libro 6×9" @96 (576×864 px), márgenes editoriales, cuerpo 18px, justificado, folio on |
+| `DocStyle::from_page(&PageConfig, family)` | Deriva hoja/márgenes/interlineado del `PageConfig` REAL (la misma hoja que el PDF) + nombre de familia (p.ej. `ts.family()`). Espejo on si hay overrides inner/outer |
+| `.with_embed(FontCatalog)` | EMBEBE las 4 faces (paridad con el PDF): DOCX ofusca a ODTTF (ECMA-376 §17.8: XOR 32 bytes con GUID invertida); ODT las pone EN PLANO bajo `Fonts/`. El nombre debe casar con `family` |
+| `.with_flow(justify, first_line_indent_px, para_after_px)` | Flujo del cuerpo (vive en `RenderOpts`): justificado, sangría de 1ª línea, separación de párrafo |
+| `.with_page_numbers(bool)` | Folio: número de página en el pie (DOCX `footer1.xml` con campo `PAGE`; ODT `<text:page-number>` en el master-page). Default on |
+
+- **Fuente:** `from_page` toma el nombre de familia; va en `docDefaults` (DOCX) / `default-style`
+  (ODT) Y en cada estilo de título (si no, Word/LO aplican su fuente de tema a los `Heading`).
+- **Flujo:** la sangría de 1ª línea se ANULA en el párrafo de apertura (1º del capítulo y 1º tras
+  título/escena/salto), como el motor la suprime tras la capital. El interlineado sale de
+  `line_height/font_size`.
+- **Folio decorado NO:** el reflujo no replica los folios laterales/gráficos del PDF (Word/LO no
+  tienen folio por hoja); esto es el número de página nativo, el equivalente editorial.
+- **Nada hardcodeado** (uso desde la app): geometría ← `PageConfig`, fuente ← `FontCatalog`
+  resuelto (en PlumAi por package/API), flujo ← `RenderOpts` (`justify`/`paragraph_indent`/
+  `para_spacing_em`), folio ← `FolioConfig.enabled`. Validado abriendo el `.odt`/`.docx` en
+  LibreOffice (hoja 6×9", fuente embebida, saltos y folios correctos).
 
 ## 1.10b Calidad tipográfica: puntuación colgante + rejilla de base (`engine.rs`)
 
@@ -798,9 +831,10 @@ Permiso: cubierto por `core:event:default` (incluido en `core:default` de
   (es/en/fr/de/it/pt). El llamador entrega el idioma; el motor no asume ninguno salvo el default `"es"`.
 - **Coordenadas**: origen arriba-izquierda, +y abajo. 1 px del motor = 1 punto PDF.
 - **Compat**: todo lo nuevo es `#[serde(default)]`. Un `RenderReq` viejo sigue válido.
-- **Exportación EPUB/DOCX**: es **API Rust** (`export.rs`, §1.9), NO un comando Tauri todavía.
-  Para exponerla al frontend habría que añadir comandos que tomen `BookMeta` + capítulos y
-  devuelvan los bytes (base64). El modelo de entrada (`Chapter`) ya trae todo lo necesario.
+- **Exportación EPUB/DOCX/ODT**: es **API Rust** (`export.rs`, §1.9 / §1.9b), NO un comando Tauri
+  en este repo. DOCX/ODT toman además un `DocStyle` (hoja/fuente/flujo/folio); EPUB no (puro
+  reflow). El modelo de entrada (`Chapter`) ya trae todo lo necesario; la geometría/fuente/flujo
+  se derivan de `PageConfig`/`FontCatalog`/`RenderOpts` (nada hardcodeado).
 - **Pendiente / mejoras de calidad**: ver `ROADMAP.md` (sección "Mejoras de calidad"):
   line-breaking óptimo (Knuth–Plass), versalitas/ligaduras OpenType reales, notas al pie,
   tablas, RTL/CJK, fallback de fuentes (ya están: outline/metadata/enlaces del PDF — §1.10;

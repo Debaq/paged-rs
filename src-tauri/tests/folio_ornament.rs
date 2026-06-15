@@ -26,7 +26,7 @@ fn opts(folio_ornaments: Vec<FolioOrnament>) -> RenderOpts {
     RenderOpts { justify: true, hyphenate: true, widows: true, debug: false, paragraph_indent: 0.0, para_spacing_em: 0.4, smart_quotes: false, scene_break: Default::default(), print: Default::default(), scene_image: None, folio_ornaments, hanging_punct: false, baseline_grid: false, auto_gutter: None }
 }
 fn chapter(group: &str) -> Chapter {
-    Chapter { title: "Cap".into(), text: "Uno.\n\nDos.".into(), lang: "es".into(), runs: vec![], section_title: String::new(), group_label: group.into(), show_in_toc: true, allow_capital: true }
+    Chapter { title: "Cap".into(), text: "Uno.\n\nDos.".into(), lang: "es".into(), runs: vec![], section_title: String::new(), group_label: group.into(), show_in_toc: true, allow_capital: true, opening_number: None, opening_unnumbered: false }
 }
 /// Imagen sólida RGBA premultiplicada (opaca).
 fn solid(w: u32, h: u32, r: u8, g: u8, b: u8) -> SceneImage {

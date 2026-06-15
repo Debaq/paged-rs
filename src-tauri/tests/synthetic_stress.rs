@@ -92,7 +92,7 @@ fn opts() -> RenderOpts {
 }
 
 fn chapter(title: &str, text: &str) -> Chapter {
-    Chapter { title: title.into(), text: text.into(), lang: "es".into(), runs: vec![], section_title: String::new(), group_label: String::new(), show_in_toc: true, allow_capital: true }
+    Chapter { title: title.into(), text: text.into(), lang: "es".into(), runs: vec![], section_title: String::new(), group_label: String::new(), show_in_toc: true, allow_capital: true, opening_number: None, opening_unnumbered: false }
 }
 
 fn special(kind: SpecialKind, before: usize) -> SpecialPage {

@@ -216,7 +216,26 @@ pub fn words(lang: DocLang, n: usize) -> String {
 }
 
 /// Texto a mostrar de un elemento, dado el nº de capítulo (1-based), el título y el idioma.
-pub fn element_text(e: &LabelElement, chapter_number: usize, title: &str, lang: DocLang) -> String {
+///
+/// `unnumbered` = el capítulo es MATTER (prólogo/epílogo/otros libros): el rótulo muestra
+/// solo el TÍTULO (su nombre) sin número ni etiqueta "Capítulo". Los kinds puramente
+/// numéricos se vacían para no duplicar el nombre con el elemento `Name`/`Inline`.
+pub fn element_text(
+    e: &LabelElement,
+    chapter_number: usize,
+    title: &str,
+    lang: DocLang,
+    unnumbered: bool,
+) -> String {
+    if unnumbered {
+        return match e.kind {
+            // El nombre del matter va en el/los elemento(s) de título; el número se suprime.
+            ElemKind::Name | ElemKind::Inline => title.trim().to_string(),
+            ElemKind::Rule => e.text.clone(),
+            // Roman/Arabic/Words/Labeled: líneas de número → vacías (sin "Capítulo N").
+            _ => String::new(),
+        };
+    }
     match e.kind {
         ElemKind::Roman => roman(chapter_number),
         ElemKind::Arabic => chapter_number.to_string(),

@@ -401,7 +401,7 @@ fn strip_keep_markers(paras: Vec<Vec<Token>>) -> (Vec<Vec<Token>>, Vec<Option<us
 /// Comillas tipográficas por idioma: `"`→par doble y `'`→par simple/apóstrofo según
 /// contexto (apertura tras espacio o signo de apertura; cierre/apóstrofo en otro caso).
 /// `q` da los glifos (es/en “ ”, fr/it/pt « », de „ “). Heurística sin diccionario.
-fn smartify(s: &str, q: crate::hyphen::QuoteStyle) -> String {
+pub(crate) fn smartify(s: &str, q: crate::hyphen::QuoteStyle) -> String {
     let chars: Vec<char> = s.chars().collect();
     let mut out = String::with_capacity(s.len());
     let mut prev = ' '; // el inicio cuenta como espacio → primera comilla = apertura
@@ -742,6 +742,12 @@ struct FbSystem {
 }
 
 impl Typesetter {
+    /// Nombre de familia (name ID 16) que fontdb parseó de la face regular. Lo usa la
+    /// exportación DOCX para el `w:rFonts`/`w:fontKey` y así casar el nombre embebido.
+    pub fn family(&self) -> &str {
+        &self.family
+    }
+
     /// Conveniencia para tests/examples: carga el catálogo del repo (AmazonEndure).
     pub fn new(font_size: f32, line_height: f32) -> Self {
         Self::with_catalog(font_size, line_height, FontCatalog::repo_default())

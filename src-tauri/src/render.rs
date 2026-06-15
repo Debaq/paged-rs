@@ -59,6 +59,9 @@ struct OpeningPage<'a> {
     cfg: &'a OpeningConfig,
     title: &'a str,
     number: usize,
+    /// Matter (prólogo/epílogo/otros libros): el rótulo muestra solo el título, sin
+    /// número ni "Capítulo N". Ver `Chapter.opening_unnumbered`.
+    unnumbered: bool,
     lang: DocLang,
     capital_letter: Option<&'a str>,
     capital_hole: Option<Rectf>,
@@ -549,12 +552,12 @@ fn draw_debug_overlay(
 /// Dibuja una pila de elementos componibles (rótulo de apertura o página especial)
 /// desde `top`, alineando dentro de `area` (cuerpo o imprimible). `number`/`title`
 /// solo los usan los elementos que los referencian (Roman/Arabic/Labeled/Name).
-fn draw_elements(canvas: &mut Canvas, ts: &mut Typesetter, elements: &[LabelElement], top: f32, area: &Rectf, number: usize, title: &str, lang: DocLang) {
+fn draw_elements(canvas: &mut Canvas, ts: &mut Typesetter, elements: &[LabelElement], top: f32, area: &Rectf, number: usize, title: &str, lang: DocLang, unnumbered: bool) {
     let mut y = top;
     for elem in elements {
         y += elem.space_before;
         let line_h = opening::elem_line_height(elem.font_size);
-        let text = opening::element_text(elem, number, title, lang);
+        let text = opening::element_text(elem, number, title, lang, unnumbered);
         if elem.kind == ElemKind::Rule && text.trim().is_empty() {
             // Filete: línea fina centrada (30% del ancho).
             let rw = area.w * 0.30;
@@ -577,7 +580,7 @@ fn draw_elements(canvas: &mut Canvas, ts: &mut Typesetter, elements: &[LabelElem
 
 /// Dibuja el rótulo de apertura desde `rotulo_top` (alinea al imprimible).
 fn draw_rotulo(canvas: &mut Canvas, ts: &mut Typesetter, page: &PageConfig, rotulo_top: f32, op: &OpeningPage) {
-    draw_elements(canvas, ts, &op.cfg.elements, rotulo_top, &page.printable_rect(), op.number, op.title, op.lang);
+    draw_elements(canvas, ts, &op.cfg.elements, rotulo_top, &page.printable_rect(), op.number, op.title, op.lang, op.unnumbered);
 }
 
 /// Rasteriza una PÁGINA ESPECIAL (front/back matter): pila de elementos anclada
@@ -600,7 +603,7 @@ fn render_special_png(ts: &mut Typesetter, page: &PageConfig, sp: &SpecialPage, 
     }
     let stack = special::stack_height(&sp.elements);
     let top = special::block_top(sp.block, &body, stack);
-    draw_elements(&mut canvas, ts, &sp.elements, top, &body, 0, "", DocLang::from_code(&sp.lang));
+    draw_elements(&mut canvas, ts, &sp.elements, top, &body, 0, "", DocLang::from_code(&sp.lang), false);
     if draw_folio {
         if let Some(txt) = special::folio_text(sp.folio, number) {
             let fw = ts.measure_text(&txt);
@@ -1149,11 +1152,16 @@ fn rasterize_pages(
         let folio_pls = ts.with_metrics(ffs, flh, |ts| layout_folio(ts, flh, &flines));
 
         let prep = &preps[pl.chapter_index];
+        let ch = &chapters[pl.chapter_index];
         let op = if is_opening {
             Some(OpeningPage {
                 cfg: opening,
                 title,
-                number: pl.chapter_index + 1,
+                // Número MOSTRADO: el que mandó el doc por capítulo, o fallback a la posición
+                // (compat). Antes era SIEMPRE `chapter_index + 1`, que contaba el matter
+                // (prólogo/epílogo/otros libros) y desfasaba la numeración de capítulos.
+                number: ch.opening_number.map(|n| n.max(0) as usize).unwrap_or(pl.chapter_index + 1),
+                unnumbered: ch.opening_unnumbered,
                 lang: chapflows[pl.chapter_index].lang,
                 capital_letter: prep.capital_letter.as_deref(),
                 // x según paridad de la hoja de apertura (placeholder recto de prepare_chapters).
@@ -1261,12 +1269,12 @@ fn runs_from_placements(ts: &mut Typesetter, pls: &[Placement], body_fs: f32, co
             // Versalitas (folios/apertura): regular, sin underline/strike (igual que raster).
             let size = body_fs * p.scale;
             let top = p.y + 0.8 * (body_fs - size); // alinea baseline con el cuerpo
-            ops.texts.push(TextRun { text: p.text.to_uppercase(), x: p.x, baseline: top + ASCENT_RATIO * size, size, bold: false, italic: false, color: col, fallback: false });
+            ops.texts.push(TextRun { text: p.text.to_uppercase(), x: p.x, baseline: top + ASCENT_RATIO * size, size, bold: false, italic: false, color: col, fallback: false, clip: None });
         } else if scaled {
             // Super/subíndices y subtítulos escalados: face REAL del run (igual que raster).
             let size = body_fs * p.scale;
             let top = p.y + 0.8 * (body_fs - size);
-            ops.texts.push(TextRun { text: p.text.clone(), x: p.x, baseline: top + ASCENT_RATIO * size, size, bold: p.style.bold, italic: p.style.italic, color: col, fallback: false });
+            ops.texts.push(TextRun { text: p.text.clone(), x: p.x, baseline: top + ASCENT_RATIO * size, size, bold: p.style.bold, italic: p.style.italic, color: col, fallback: false, clip: None });
         } else {
             // Glifos que el catálogo no cubre → tramos con la fuente de respaldo (mismo
             // archivo que el PNG). `pdf_coverage_runs` da (tramo, dx, es_fallback); sin
@@ -1275,7 +1283,7 @@ fn runs_from_placements(ts: &mut Typesetter, pls: &[Placement], body_fs: f32, co
             for (piece, dx, fb) in ts.pdf_coverage_runs(&p.text, p.style) {
                 ops.texts.push(TextRun {
                     text: piece, x: p.x + dx, baseline,
-                    size: body_fs, bold: p.style.bold, italic: p.style.italic, color: col, fallback: fb,
+                    size: body_fs, bold: p.style.bold, italic: p.style.italic, color: col, fallback: fb, clip: None,
                 });
             }
             // Subrayado / tachado: en raster eran fill_rect; en PDF, rects vectoriales finos
@@ -1384,13 +1392,13 @@ fn insert_to_ops(ins: &Resolved, page: &PageConfig, ops: &mut PageOps) {
 
 /// Pila de elementos componibles → TextRuns + filetes (RectFill). Réplica vectorial
 /// de `draw_elements`. Alinea dentro de `area`.
-fn elements_to_ops(ts: &mut Typesetter, elements: &[LabelElement], top: f32, area: &Rectf, number: usize, title: &str, lang: DocLang, ops: &mut PageOps) {
+fn elements_to_ops(ts: &mut Typesetter, elements: &[LabelElement], top: f32, area: &Rectf, number: usize, title: &str, lang: DocLang, unnumbered: bool, ops: &mut PageOps) {
     let ink3 = [LABEL_INK.0, LABEL_INK.1, LABEL_INK.2];
     let mut y = top;
     for elem in elements {
         y += elem.space_before;
         let line_h = opening::elem_line_height(elem.font_size);
-        let text = opening::element_text(elem, number, title, lang);
+        let text = opening::element_text(elem, number, title, lang, unnumbered);
         if elem.kind == ElemKind::Rule && text.trim().is_empty() {
             // Filete: línea fina centrada (30% del ancho) — vectorial en PDF.
             let rw = area.w * 0.30;
@@ -1405,7 +1413,7 @@ fn elements_to_ops(ts: &mut Typesetter, elements: &[LabelElement], top: f32, are
                 Align::Center => area.x + (area.w - wdt) / 2.0,
                 Align::Right => area.x + area.w - wdt,
             };
-            ops.texts.push(TextRun { text: draw_text, x, baseline: y + ASCENT_RATIO * elem.font_size, size: elem.font_size, bold: false, italic, color: ink3, fallback: false });
+            ops.texts.push(TextRun { text: draw_text, x, baseline: y + ASCENT_RATIO * elem.font_size, size: elem.font_size, bold: false, italic, color: ink3, fallback: false, clip: None });
         }
         y += line_h + elem.space_after;
     }
@@ -1413,7 +1421,7 @@ fn elements_to_ops(ts: &mut Typesetter, elements: &[LabelElement], top: f32, are
 
 /// Rótulo de apertura → TextRuns + filete. Réplica de `draw_rotulo`.
 fn rotulo_to_ops(ts: &mut Typesetter, page: &PageConfig, rotulo_top: f32, op: &OpeningPage, ops: &mut PageOps) {
-    elements_to_ops(ts, &op.cfg.elements, rotulo_top, &page.printable_rect(), op.number, op.title, op.lang, ops);
+    elements_to_ops(ts, &op.cfg.elements, rotulo_top, &page.printable_rect(), op.number, op.title, op.lang, op.unnumbered, ops);
 }
 
 /// Página especial → `PageOps` (vectorial). Réplica de `render_special_png`.
@@ -1443,13 +1451,13 @@ fn special_to_ops(ts: &mut Typesetter, page: &PageConfig, sp: &SpecialPage, img:
     }
     let stack = special::stack_height(&sp.elements);
     let top = special::block_top(sp.block, &body, stack);
-    elements_to_ops(ts, &sp.elements, top, &body, 0, "", DocLang::from_code(&sp.lang), &mut ops);
+    elements_to_ops(ts, &sp.elements, top, &body, 0, "", DocLang::from_code(&sp.lang), false, &mut ops);
     if draw_folio {
         if let Some(txt) = special::folio_text(sp.folio, number) {
             let fw = ts.measure_text(&txt);
             let fx = body.x + (body.w - fw) / 2.0;
             let fy = page.printable_bottom() - page.line_height;
-            ops.texts.push(TextRun { text: txt, x: fx, baseline: fy + ASCENT_RATIO * page.font_size, size: page.font_size, bold: false, italic: false, color: PDF_FOLIO_INK, fallback: false });
+            ops.texts.push(TextRun { text: txt, x: fx, baseline: fy + ASCENT_RATIO * page.font_size, size: page.font_size, bold: false, italic: false, color: PDF_FOLIO_INK, fallback: false, clip: None });
         }
     }
     ops
@@ -1460,6 +1468,37 @@ struct TocSpan {
     text: String,
     x: f32,
     y: f32, // tope de la línea (baseline = y + ASCENT_RATIO·fs)
+    /// Caja de recorte (x,y,w,h) para este span. Solo el líder de puntos la usa: se
+    /// sobre-llena y se recorta a `[g0,g1]` para que el ancho renderizado por krilla (que
+    /// puede diferir del medido por cosmic con fuentes embebidas) nunca cruce el folio.
+    clip: Option<Rectf>,
+}
+
+/// Recorta `text` añadiendo elipsis para que su ancho medido no exceda `max_w`. Mide con
+/// la métrica ACTIVA del typesetter (la del ToC, vía `with_metrics`). Si ya entra, lo
+/// devuelve intacto. Recorta por carácter (no por byte) para no partir un grafema UTF-8.
+fn truncate_to_width(ts: &mut Typesetter, text: &str, max_w: f32) -> String {
+    if max_w <= 0.0 {
+        return String::new();
+    }
+    if ts.measure_text(text) <= max_w {
+        return text.to_string();
+    }
+    let ell = "…";
+    let ell_w = ts.measure_text(ell);
+    if ell_w > max_w {
+        return String::new();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut n = chars.len();
+    while n > 0 {
+        n -= 1;
+        let head: String = chars[..n].iter().collect::<String>().trim_end().to_string();
+        if ts.measure_text(&head) + ell_w <= max_w {
+            return format!("{head}{ell}");
+        }
+    }
+    ell.to_string()
 }
 
 /// Posiciona las entradas de UNA hoja del ToC: título a la izquierda, folio a la
@@ -1476,27 +1515,46 @@ fn toc_entry_spans(ts: &mut Typesetter, _page: &PageConfig, body: &Rectf, entrie
         if e.level == 0 {
             let t = e.text.to_uppercase();
             let w = ts.measure_text(&t);
-            spans.push(TocSpan { text: t, x: body.x + (body.w - w) / 2.0, y });
+            spans.push(TocSpan { text: t, x: body.x + (body.w - w) / 2.0, y, clip: None });
         } else {
             let ex = body.x + indent;
-            spans.push(TocSpan { text: e.text.clone(), x: ex, y });
             // Folio + líder solo si el folio está visible y existe para esta entrada.
-            if sp.toc_show_folio {
-                if let Some(folio) = &e.folio {
-                    let fw = ts.measure_text(folio);
-                    let fx = body.right() - fw;
-                    spans.push(TocSpan { text: folio.clone(), x: fx, y });
-                    let title_w = ts.measure_text(&e.text);
+            let folio_here = if sp.toc_show_folio { e.folio.as_ref() } else { None };
+            // Ancho máximo del título: hasta la columna del folio (si lo hay) o el borde
+            // derecho del cuerpo, con `pad` de respiro. Recorta con elipsis para que el
+            // título NO invada el folio ni se salga del ancho — el síntoma que aparecía al
+            // achicar la página o subir el tamaño del índice (antes se dibujaba sin límite).
+            let (fx, max_title_w) = match folio_here {
+                Some(folio) => {
+                    let fx = body.right() - ts.measure_text(folio);
+                    (Some(fx), (fx - pad - ex).max(0.0))
+                }
+                None => (None, (body.right() - ex).max(0.0)),
+            };
+            let title = truncate_to_width(ts, &e.text, max_title_w);
+            let title_w = ts.measure_text(&title);
+            spans.push(TocSpan { text: title, x: ex, y, clip: None });
+            if let (Some(folio), Some(fx)) = (folio_here, fx) {
+                {
+                    spans.push(TocSpan { text: folio.clone(), x: fx, y, clip: None });
                     let g0 = ex + title_w + pad;
                     let g1 = fx - pad;
                     if g1 > g0 {
                         match sp.toc_leader {
                             TocLeader::Dots => {
-                                let n = ((g1 - g0) / dot_w).floor() as usize;
+                                // Sobre-llenar (+2) y RECORTAR a [g0,g1]: el ancho renderizado del
+                                // "." (krilla) puede superar el medido (cosmic) con fuentes
+                                // embebidas y el leader cruzaba el folio hasta el borde de página.
+                                // El clip lo corta exacto antes del folio sin depender del shaper.
+                                let n = ((g1 - g0) / dot_w).ceil() as usize + 2;
                                 if n > 0 {
                                     let dots = ".".repeat(n);
-                                    let dx = (fx - pad - n as f32 * dot_w).max(g0);
-                                    spans.push(TocSpan { text: dots, x: dx, y });
+                                    spans.push(TocSpan {
+                                        text: dots,
+                                        x: g0,
+                                        y,
+                                        clip: Some(Rectf { x: g0, y, w: g1 - g0, h: lh }),
+                                    });
                                 }
                             }
                             TocLeader::Line => {
@@ -1537,7 +1595,7 @@ fn render_toc_png(ts: &mut Typesetter, page: &PageConfig, sp: &SpecialPage, entr
     let mut canvas = Canvas::new(w, h, paper[0], paper[1], paper[2]);
     let body = page.body_rect(recto);
     if ofs == 0 && !sp.elements.is_empty() {
-        draw_elements(&mut canvas, ts, &sp.elements, body.y, &body, 0, "", DocLang::from_code(&sp.lang));
+        draw_elements(&mut canvas, ts, &sp.elements, body.y, &body, 0, "", DocLang::from_code(&sp.lang), false);
     }
     let (tfs, tlh) = toc_metrics(sp, page);
     let top = toc_entries_top(ts, page, &body, sp, ofs, tlh);
@@ -1546,7 +1604,13 @@ fn render_toc_png(ts: &mut Typesetter, page: &PageConfig, sp: &SpecialPage, entr
         let (spans, rects) = toc_entry_spans(ts, page, &body, entries, top, tfs, tlh, sp);
         for s in spans {
             let pls = ts.layout_line_at(&s.text, s.x, s.y);
+            // Líder de puntos: recortar a su caja para que no cruce el folio (ver TocSpan.clip).
+            let prev_clip = canvas.clip;
+            if let Some(c) = s.clip {
+                canvas.clip = Some(c);
+            }
             ts.paint_color(&mut canvas, &pls, ink);
+            canvas.clip = prev_clip;
         }
         for r in &rects {
             canvas.fill_rect(r.x, r.y, r.w, r.h, ink.0, ink.1, ink.2); // líder de línea
@@ -1574,14 +1638,15 @@ fn toc_to_ops(ts: &mut Typesetter, page: &PageConfig, sp: &SpecialPage, entries:
     ops.under_rects.push(RectFill { x: 0.0, y: 0.0, w: page.width, h: page.height, color: [paper[0], paper[1], paper[2], 255] });
     let body = page.body_rect(recto);
     if ofs == 0 && !sp.elements.is_empty() {
-        elements_to_ops(ts, &sp.elements, body.y, &body, 0, "", DocLang::from_code(&sp.lang), &mut ops);
+        elements_to_ops(ts, &sp.elements, body.y, &body, 0, "", DocLang::from_code(&sp.lang), false, &mut ops);
     }
     let (tfs, tlh) = toc_metrics(sp, page);
     let top = toc_entries_top(ts, page, &body, sp, ofs, tlh);
     let ink = [BODY_INK[0], BODY_INK[1], BODY_INK[2]];
     let (spans, rects) = ts.with_metrics(tfs, tlh, |ts| toc_entry_spans(ts, page, &body, entries, top, tfs, tlh, sp));
     for s in spans {
-        ops.texts.push(TextRun { text: s.text, x: s.x, baseline: s.y + ASCENT_RATIO * tfs, size: tfs, bold: false, italic: false, color: ink, fallback: false });
+        let clip = s.clip.map(|c| (c.x, c.y, c.w, c.h));
+        ops.texts.push(TextRun { text: s.text, x: s.x, baseline: s.y + ASCENT_RATIO * tfs, size: tfs, bold: false, italic: false, color: ink, fallback: false, clip });
     }
     for r in rects {
         ops.over_rects.push(RectFill { x: r.x, y: r.y, w: r.w, h: r.h, color: [ink[0], ink[1], ink[2], 255] }); // líder de línea
@@ -1602,7 +1667,7 @@ fn toc_to_ops(ts: &mut Typesetter, page: &PageConfig, sp: &SpecialPage, entries:
             let fw = ts.measure_text(&txt);
             let fx = body.x + (body.w - fw) / 2.0;
             let fy = page.printable_bottom() - page.line_height;
-            ops.texts.push(TextRun { text: txt, x: fx, baseline: fy + ASCENT_RATIO * page.font_size, size: page.font_size, bold: false, italic: false, color: PDF_FOLIO_INK, fallback: false });
+            ops.texts.push(TextRun { text: txt, x: fx, baseline: fy + ASCENT_RATIO * page.font_size, size: page.font_size, bold: false, italic: false, color: PDF_FOLIO_INK, fallback: false, clip: None });
         }
     }
     (ops, links)
@@ -1621,7 +1686,7 @@ fn toc_slice<'a>(plan: &'a TocPlan, ofs: usize) -> &'a [TocEntry] {
 fn capital_to_ops(letter: &str, hole: &Rectf, drop: bool, font_size: f32, body_line_height: f32, ops: &mut PageOps) {
     let cap_h = font_size * 0.70;
     let baseline = if drop { hole.bottom() - body_line_height * 0.22 } else { hole.y + cap_h };
-    ops.texts.push(TextRun { text: letter.to_string(), x: hole.x, baseline, size: font_size, bold: false, italic: false, color: [LABEL_INK.0, LABEL_INK.1, LABEL_INK.2], fallback: false });
+    ops.texts.push(TextRun { text: letter.to_string(), x: hole.x, baseline, size: font_size, bold: false, italic: false, color: [LABEL_INK.0, LABEL_INK.1, LABEL_INK.2], fallback: false, clip: None });
 }
 
 /// Renderiza el LIBRO ENTERO a UN PDF (vectorial). Reemplaza el camino PNG para el
@@ -1865,11 +1930,15 @@ fn pdfize_pages(
 
         // Apertura de capítulo: rótulo + capital (sobre el cuerpo, como en el camino PNG).
         if is_opening {
+            let ch = &chapters[pl.chapter_index];
             let op = OpeningPage {
                 cfg: opening,
                 title,
-                number: pl.chapter_index + 1,
-                lang: DocLang::from_code(&chapters[pl.chapter_index].lang),
+                // Número MOSTRADO por capítulo (o fallback a la posición). Ver la nota en
+                // `rasterize_pages`: `chapter_index + 1` contaba el matter como capítulos.
+                number: ch.opening_number.map(|n| n.max(0) as usize).unwrap_or(pl.chapter_index + 1),
+                unnumbered: ch.opening_unnumbered,
+                lang: DocLang::from_code(&ch.lang),
                 capital_letter: preps[pl.chapter_index].capital_letter.as_deref(),
                 // x según paridad de la hoja (placeholder recto de prepare_chapters).
                 capital_hole: preps[pl.chapter_index].capital_hole.map(|mut h| { h.x = page.body_left(recto); h }),

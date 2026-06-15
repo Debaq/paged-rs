@@ -177,6 +177,17 @@ pub struct Chapter {
     /// agradecimientos, sobre el autor…): la capital es un recurso de apertura narrativa.
     #[serde(default = "default_true")]
     pub allow_capital: bool,
+    /// Número MOSTRADO en el rótulo de apertura del libro entero (ruta de export). Si
+    /// `Some(n)`, el rótulo usa `n`; si `None`, cae al índice del capítulo + 1 (compat).
+    /// Lo necesita la ruta `render_document_pdf`, que numeraba por POSICIÓN en el array y
+    /// por eso contaba el matter (prólogo/epílogo/otros libros) como capítulos.
+    #[serde(default)]
+    pub opening_number: Option<i32>,
+    /// Si true, este capítulo es MATTER: su rótulo de apertura muestra solo el título
+    /// (su nombre, p.ej. "Prólogo") SIN número ni etiqueta "Capítulo". Default false
+    /// (compat). El adapter lo enciende para prólogo/epílogo/otros libros/agradecimientos.
+    #[serde(default)]
+    pub opening_unnumbered: bool,
 }
 
 fn default_lang() -> String {

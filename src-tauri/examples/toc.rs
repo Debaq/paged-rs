@@ -50,6 +50,8 @@ fn main() {
                 group_label: arc.into(),
                 show_in_toc: true,
                 allow_capital: true,
+                opening_number: None,
+                opening_unnumbered: false,
             });
         }
     }

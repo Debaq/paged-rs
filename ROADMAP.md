@@ -30,6 +30,13 @@ tests `export.rs` (xmllint-clean, estilos, escena, agrupación, portada). PENDIE
 imágenes EN EL CUERPO (el modelo `Chapter` no marca imágenes inline) y EPUB fixed-layout
 (envolvería el PDF/PNG — nicho).
 
+**Ampliado (2026-06):** ODT añadido (`export_odt`/`export_odt_styled`); DOCX/ODT ganan
+`DocStyle` (hoja, fuente+embebido, flujo justificado/sangría/interlineado, salto por capítulo,
+folio al pie). Validado en LibreOffice. **Plan para acercar reflujo al PDF (DOCX/ODT/EPUB):
+ver [`docs/roadmap-export.md`](docs/roadmap-export.md)** — matriz de paridad + tiers (Tier 1
+barato: fuente embebida en EPUB, ToC navegable, guionado, comillas, viudas, metadatos; Tier 2
+front-matter/running heads; Tier 3 imágenes inline; Tier 4 lo no-replicable).
+
 ### P — Rendimiento de paginación
 P1/P2/P3/P5/P7 hechos (salida píxel-idéntica, verificado por el test que compara PNG byte a
 byte). Quedan dos, ambos marginales:
