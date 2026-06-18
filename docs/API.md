@@ -25,6 +25,7 @@ Funciones de alto nivel que una app Rust llamaría directo (sin pasar por Tauri)
 | `render_document_pdf(...same..., meta)` | `render.rs:1353` | `Vec<u8>` | Render PDF vectorial (krilla), un archivo. `meta:&DocMeta` añade metadatos + outline + enlaces (§1.10) |
 | `render_chapter_pdf(ts, page, opts, chapter, folio, opening, inserts, start_number, start_physical)` | `render.rs` | `Vec<u8>` | UN capítulo a PDF (render incremental) |
 | `paginate(ts, page, opts, chapters, folio, opening, specials, inserts)` | `render.rs:1561` | `Vec<ChapterSpan>` | Layout barato sin dibujar → offsets por capítulo (incluye el `page_span` real del ToC) |
+| `resolve_anchors(ts, page, opts, chapters, folio, opening, specials, inserts)` | `render.rs` | `Vec<(String, usize)>` | Resuelve `(id, hoja física)` de cada marcador `[anchor:ID]` del texto (§2.8). `inserts` debe traer SOLO los huecos fijos: mide la maqueta sin los anclados → la hoja queda congelada (sin loop) |
 | `export_epub` / `export_docx` / `export_odt` (+ `*_styled` con `DocStyle`) | `export.rs` | `Vec<u8>` | Exportación REFLOWABLE (no paginada) a EPUB 3 / Word / OpenDocument (§1.9, §1.9b) |
 
 Tipos de E/S de estas funciones:
@@ -51,7 +52,7 @@ Tipos de E/S de estas funciones:
 | `Typesetter::new(font_size, line_height)` | `engine.rs:489` | Construye con fuentes `repo_default()` (panica si faltan) |
 | `Typesetter::with_catalog(font_size, line_height, cat)` | `engine.rs:495` | Construye con `FontCatalog` propio (panica si falla) |
 | `Typesetter::try_with_catalog(...)` | `engine.rs:507` | Igual pero `Result`: faces bold/italic ausentes caen a la regular (sin pánico); `Err` solo si falta la regular |
-| `Typesetter::flow_document(...)` | `engine.rs:767` | **API core**: capítulos+config → `Vec<PageLayout>` |
+| `Typesetter::flow_document(..., anchor_out)` | `engine.rs:767` | **API core**: capítulos+config → `Vec<PageLayout>`. Último param `anchor_out:Option<&mut Vec<(String,usize)>>`: si `Some`, reporta `(id, hoja física global)` de cada `[anchor:ID]` (no cambia la maqueta); `None` = sin anclas (lo usa `resolve_anchors`) |
 | `FontCatalog` | `engine.rs` (~400) | 4 `PathBuf` por rol; `amazon_endure(dir)`, `repo_default()` (respeta env `PAGED_RS_FONTS`) |
 | `FlowConfig` | `engine.rs:143` | Calidad del flujo (ver tabla abajo) |
 | `Chapter` | `folio.rs:149` | `title`, `text`, `lang`, `runs`, `section_title`, `group_label` — un capítulo de entrada |
@@ -630,10 +631,32 @@ subtítulo nunca queda solo al pie de la hoja — baja entero con el párrafo si
 keep automático; si el siguiente ya está en un `[keep]` explícito, el subtítulo se une a ese
 grupo). No se guionan. En EPUB exportan como `<h3>/<h4>`; en DOCX como `Heading3/Heading4`.
 
+**Ancla de imagen `[anchor:ID]`** — párrafo aislado, emitido por la app JUSTO antes del
+párrafo al que se quiere anclar un inserto (`ID` = id estable del inserto, sin espacios ni
+`]`). NO imprime ni rompe la hoja: viaja con el texto y aterriza en la hoja donde caiga ese
+párrafo. `engine::para_is_anchor` lo detecta; `strip_keep_markers` lo quita y registra el
+índice del párrafo que le sigue; `flow_document` (con `anchor_out:Some`) reporta `(ID, hoja
+física)`. Resuelve la página de un inserto que debe **seguir al texto** sin que la app
+replique el cálculo de paginación. Flujo de uso recomendado (frozen, sin loop):
+1. `resolve_anchors(...)` con `inserts` = SOLO los huecos fijos (no los anclados) → mide la
+   maqueta sin realimentación hueco↔texto y devuelve `Vec<(ID, hoja)>`.
+2. La app asigna esa `page` a cada inserto anclado y rinde/pagina normal (el marcador se
+   stripea, el hueco queda en la hoja resuelta).
+```
+…el héroe abrió la puerta.
+
+[anchor:6f2a-…-b1]
+
+Al otro lado lo esperaba el dragón…   ← el inserto se ancla a ESTE párrafo
+```
+Limitación: la decisión es congelada (se mide sin el hueco anclado); si al meter el hueco
+éste empuja su propio párrafo más allá del borde, la imagen queda en la hoja donde el párrafo
+*arranca* y algo de texto puede derramar a la siguiente — acotado, nunca oscila.
+
 Todos los marcadores van como párrafo de un solo token (entre líneas en blanco), en `text` o
 como un `StyledRun` aislado — salvo `[h2]`/`[h3]`, que son PREFIJO de su párrafo. No hay "no
 cortar aquí" a nivel de párrafo suelto (use `[keep]`). En EPUB/DOCX los marcadores de flujo
-(`[keep]`, `[endkeep]`, `[columnbreak]`…) se descartan (allí no hay hojas/columnas).
+(`[keep]`, `[endkeep]`, `[columnbreak]`, `[anchor:…]`…) se descartan (allí no hay hojas/columnas).
 
 ## 2.9 `OpeningConfig` (`opening.rs:87`) + `LabelElement`
 

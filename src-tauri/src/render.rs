@@ -1218,7 +1218,7 @@ pub fn render_document(
     let mut resolved = resolve_inserts(page, inserts, folio.number_start);
     let pages = {
         let geom = geom_of(&resolved);
-        ts.flow_document(page, &geom, cfg, body_top, body_bottom, &chapflows, &sp_pages, &opts.scene_break, folio.chapter_start_recto, folio.number_start)
+        ts.flow_document(page, &geom, cfg, body_top, body_bottom, &chapflows, &sp_pages, &opts.scene_break, folio.chapter_start_recto, folio.number_start, None)
     };
     layout_captions(ts, page, inserts, &mut resolved);
     rasterize_pages(ts, page, opts, chapters, folio, opening, specials, running, &preps, &chapflows, &resolved, &pages, folio.number_start, page_overrides, body_top, toc.as_ref())
@@ -1723,7 +1723,7 @@ pub fn render_document_pdf(
     let mut resolved = resolve_inserts(page, inserts, folio.number_start);
     let pages = {
         let geom = geom_of(&resolved);
-        ts.flow_document(page, &geom, cfg, body_top, body_bottom, &chapflows, &sp_pages, &opts.scene_break, folio.chapter_start_recto, folio.number_start)
+        ts.flow_document(page, &geom, cfg, body_top, body_bottom, &chapflows, &sp_pages, &opts.scene_break, folio.chapter_start_recto, folio.number_start, None)
     };
     layout_captions(ts, page, inserts, &mut resolved);
 
@@ -1753,7 +1753,7 @@ pub fn render_chapter_pdf(
     let pages = {
         let geom = geom_of(&resolved);
         // Paridad/blank-recto desde el nº FÍSICO; folio mostrado desde `start_number`.
-        ts.flow_document(page, &geom, cfg, body_top, body_bottom, &chapflows, &[], &opts.scene_break, folio.chapter_start_recto, start_physical)
+        ts.flow_document(page, &geom, cfg, body_top, body_bottom, &chapflows, &[], &opts.scene_break, folio.chapter_start_recto, start_physical, None)
     };
     layout_captions(ts, page, inserts, &mut resolved);
     pdfize_pages(ts, page, chapters, folio, opening, &[], &[], &preps, &resolved, &pages, start_number, start_physical, &[], &opts.print, None, opts.scene_image.as_ref(), &opts.folio_ornaments, None, false)
@@ -2015,6 +2015,36 @@ pub fn paginate(
     flow_and_spans(ts, &resolved_page, opts, chapters, folio, opening, &sp_pages, inserts)
 }
 
+/// Resuelve, por cada marcador `[anchor:ID]` del texto, la HOJA FÍSICA global donde cae su
+/// párrafo. `inserts` debe traer SOLO los huecos FIJOS (no los anclados), para que la
+/// medición sea determinista: la página resultante se congela y se le asigna al inserto
+/// anclado en el render final → no hay realimentación hueco↔texto que oscile (sin loop).
+/// Mismo preámbulo que `paginate` (ToC + medianil KDP) para alinear la geometría de página.
+pub fn resolve_anchors(
+    ts: &mut Typesetter,
+    page: &PageConfig,
+    opts: &RenderOpts,
+    chapters: &[Chapter],
+    folio: &FolioConfig,
+    opening: &OpeningConfig,
+    specials: &[SpecialInput],
+    inserts: &[InsertInput],
+) -> Vec<(String, usize)> {
+    let plan = toc_plan(ts, page, opts, chapters, folio, opening, specials, inserts);
+    let sp_pages = sp_pages_with_toc(specials, &plan);
+    let resolved_page = match opts.auto_gutter {
+        Some(kdp) => resolve_kdp_gutter(ts, page, opts, chapters, folio, opening, &sp_pages, inserts, kdp),
+        None => *page,
+    };
+    let cfg = flow_cfg(opts, &resolved_page);
+    let (_preps, chapflows, body_top, body_bottom) = prepare_chapters(ts, &resolved_page, chapters, folio, opening);
+    let resolved = resolve_inserts(&resolved_page, inserts, folio.number_start);
+    let geom = geom_of(&resolved);
+    let mut anchors: Vec<(String, usize)> = Vec::new();
+    ts.flow_document(&resolved_page, &geom, cfg, body_top, body_bottom, &chapflows, &sp_pages, &opts.scene_break, folio.chapter_start_recto, folio.number_start, Some(&mut anchors));
+    anchors
+}
+
 /// Resuelve el medianil KDP por ITERACIÓN: el medianil cambia el ancho de cuerpo, que
 /// cambia el recuento de páginas, que cambia el tramo de la tabla (dependencia circular,
 /// igual que el flujo de 2 pasos de Word/KDP). Itera hasta punto fijo o tope de pasadas.
@@ -2064,7 +2094,7 @@ fn flow_pages(
     let (_preps, chapflows, body_top, body_bottom) = prepare_chapters(ts, page, chapters, folio, opening);
     let resolved = resolve_inserts(page, inserts, folio.number_start);
     let geom = geom_of(&resolved);
-    ts.flow_document(page, &geom, cfg, body_top, body_bottom, &chapflows, sp_pages, &opts.scene_break, folio.chapter_start_recto, folio.number_start)
+    ts.flow_document(page, &geom, cfg, body_top, body_bottom, &chapflows, sp_pages, &opts.scene_break, folio.chapter_start_recto, folio.number_start, None)
 }
 
 /// Núcleo de paginación: flujo + tally de spans, con la lista de `SpecialPage` YA
@@ -2144,7 +2174,7 @@ pub fn render_chapter(
     let pages = {
         let geom = geom_of(&resolved);
         // number_start = start_number → la paridad/blank del capítulo usan su offset real.
-        ts.flow_document(page, &geom, cfg, body_top, body_bottom, &chapflows, &[], &opts.scene_break, folio.chapter_start_recto, start_number)
+        ts.flow_document(page, &geom, cfg, body_top, body_bottom, &chapflows, &[], &opts.scene_break, folio.chapter_start_recto, start_number, None)
     };
     layout_captions(ts, page, inserts, &mut resolved);
     rasterize_pages(ts, page, opts, chapters, folio, opening, &[], &[], &preps, &chapflows, &resolved, &pages, start_number, &[], body_top, None)

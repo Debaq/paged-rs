@@ -302,6 +302,21 @@ fn para_is_page_break(words: &[Token]) -> bool {
     words.len() == 1 && (words[0].text == "[pagebreak]" || words[0].text == "[pb]" || words[0].text == "<pagebreak>")
 }
 
+/// ¿El párrafo es un marcador de ANCLA de imagen? (`[anchor:ID]`). Lo emite el adaptador
+/// justo antes del párrafo al que se ancla un inserto; viaja con el texto y aterriza en la
+/// hoja donde caiga ese párrafo. No imprime nada: `strip_keep_markers` lo quita y registra
+/// su posición; `flow_document` (con `anchor_out`) reporta en qué hoja física cayó. Así la
+/// página del inserto la resuelve el flujo, no un cálculo de índices replicado en el front.
+fn para_is_anchor(words: &[Token]) -> Option<String> {
+    if words.len() == 1 {
+        let t = &words[0].text;
+        if let Some(inner) = t.strip_prefix("[anchor:").and_then(|s| s.strip_suffix(']')) {
+            return Some(inner.to_string());
+        }
+    }
+    None
+}
+
 /// ¿El párrafo es un salto de COLUMNA manual? ([columnbreak], [colbreak], [cb]). Solo tiene
 /// efecto en modo columnas (banda de inserto con 2 segmentos): cierra la columna actual y el
 /// texto sigue en la siguiente. Fuera de columnas se ignora (no se imprime).
@@ -331,14 +346,22 @@ fn para_is_keep_close(words: &[Token]) -> bool {
 /// keep de cada uno (`None` = fuera de keep). Los párrafos de un mismo grupo no deben
 /// partirse entre hojas (lo hace cumplir `decide_keep`). Anidamientos colapsan al grupo
 /// exterior (por profundidad). Un `[endkeep]` sin abrir se ignora.
-fn strip_keep_markers(paras: Vec<Vec<Token>>) -> (Vec<Vec<Token>>, Vec<Option<usize>>, Vec<u8>) {
+fn strip_keep_markers(paras: Vec<Vec<Token>>) -> (Vec<Vec<Token>>, Vec<Option<usize>>, Vec<u8>, Vec<(String, usize)>) {
     let mut out: Vec<Vec<Token>> = Vec::with_capacity(paras.len());
     let mut groups: Vec<Option<usize>> = Vec::with_capacity(paras.len());
     let mut heads: Vec<u8> = Vec::with_capacity(paras.len());
+    // Anclas: (id, índice del párrafo que SIGUE al marcador, ya en la numeración stripeada).
+    let mut anchors: Vec<(String, usize)> = Vec::new();
     let mut depth = 0usize;
     let mut next_gid = 0usize;
     let mut cur_g: Option<usize> = None;
     for mut p in paras {
+        // Marcador de ancla: se quita y se registra apuntando al PRÓXIMO párrafo real
+        // (`out.len()` = índice que tendrá ese párrafo). No imprime ni rompe la página.
+        if let Some(id) = para_is_anchor(&p) {
+            anchors.push((id, out.len()));
+            continue;
+        }
         if para_is_keep_open(&p) {
             if depth == 0 {
                 cur_g = Some(next_gid);
@@ -395,7 +418,7 @@ fn strip_keep_markers(paras: Vec<Vec<Token>>) -> (Vec<Vec<Token>>, Vec<Option<us
             }
         }
     }
-    (out, groups, heads)
+    (out, groups, heads, anchors)
 }
 
 /// Comillas tipográficas por idioma: `"`→par doble y `'`→par simple/apóstrofo según
@@ -714,7 +737,7 @@ pub struct Typesetter {
     /// Tokenizar es puro parsing (no depende de métricas): solo invalida el contenido.
     /// Arc para compartir sin pelear con el préstamo `&mut self` del flujo. Tope burdo:
     /// al pasar de 64 entradas se vacía (libros reales: decenas de capítulos estables).
-    paras_cache: FxMap<(u64, usize, usize), std::sync::Arc<(Vec<Vec<Token>>, Vec<Option<usize>>, Vec<u8>)>>,
+    paras_cache: FxMap<(u64, usize, usize), std::sync::Arc<(Vec<Vec<Token>>, Vec<Option<usize>>, Vec<u8>, Vec<(String, usize)>)>>,
     /// Familia tipográfica (las 4 faces la comparten, name ID 16).
     family: String,
     /// weight+style por rol [regular, bold, italic, bold-italic].
@@ -1351,6 +1374,10 @@ impl Typesetter {
         scene: &SceneBreakConfig,
         chapter_start_recto: bool,
         number_start: i32,
+        // Si Some, NO se maqueta distinto: solo se REPORTA (id_ancla, hoja física global)
+        // de cada marcador `[anchor:ID]` según dónde cayó su párrafo. Resolución de la
+        // página de los insertos anclados (frozen: se mide sin sus huecos → sin loop).
+        mut anchor_out: Option<&mut Vec<(String, usize)>>,
     ) -> Vec<PageLayout> {
         let flow_t = std::time::Instant::now();
         self.ensure_metrics(page.font_size, page.line_height);
@@ -1425,8 +1452,8 @@ impl Typesetter {
                     // Extrae los marcadores keep-together y subtítulos: `keep_group[i]` =
                     // grupo del párrafo `i` (None = libre); `heads[i]` = nivel de subtítulo
                     // (0 normal, 2 `[h2]`, 3 `[h3]`). Los marcadores se quitan.
-                    let (paras, keep_group, heads) = strip_keep_markers(paras);
-                    let rc = std::sync::Arc::new((paras, keep_group, heads));
+                    let (paras, keep_group, heads, anchors) = strip_keep_markers(paras);
+                    let rc = std::sync::Arc::new((paras, keep_group, heads, anchors));
                     if self.paras_cache.len() >= 64 {
                         self.paras_cache.clear();
                     }
@@ -1437,6 +1464,10 @@ impl Typesetter {
             let (paras, keep_group, heads) = (&entry.0, &entry.1, &entry.2);
             prof::TOK_NS.fetch_add(tok_t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
             let hyph = if cfg.hyphenate { Some(chap.lang) } else { None };
+
+            // Anclas de ESTE capítulo pendientes de resolver a hoja física (solo si se pidió).
+            let mut chap_anchors: Vec<(String, usize)> =
+                if anchor_out.is_some() { entry.3.clone() } else { Vec::new() };
 
             let mut cur = Cur { para: 0, word: 0, off: 0 };
             let mut consec = 0usize;
@@ -1563,6 +1594,24 @@ impl Typesetter {
                     bottom_gap,
                 });
                 first_of_chapter = false;
+
+                // Reporta las anclas cuyo párrafo ARRANCA en esta hoja → la imagen se queda
+                // donde EMPIEZA el párrafo (incluso si éste ocupa varias hojas). `page_last_para`
+                // = último párrafo con contenido en la hoja: si la hoja cierra a mitad de un
+                // párrafo (sigue en la próxima) es `cur.para`; si cierra en frontera de párrafo
+                // es `cur.para-1`. Decisión congelada (medido sin los huecos anclados → sin loop).
+                if let Some(out) = anchor_out.as_deref_mut() {
+                    if !chap_anchors.is_empty() {
+                        let page_last_para = if cur.word == 0 && cur.off == 0 {
+                            cur.para.saturating_sub(1)
+                        } else {
+                            cur.para
+                        };
+                        chap_anchors.retain(|(id, a)| {
+                            if *a <= page_last_para { out.push((id.clone(), physical)); false } else { true }
+                        });
+                    }
+                }
 
                 physical += 1;
                 if cur.para >= paras.len() || physical > MAX_PAGES {
