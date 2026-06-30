@@ -731,6 +731,7 @@ struct ChapterPrep {
 /// Offset y extensión de un capítulo en el libro, SIN rasterizar. Lo produce
 /// `paginate` (solo layout) para que el llamador (PlumAI) sepa en qué folio
 /// arranca cada capítulo y cuántas hojas ocupa → render incremental por capítulo.
+#[derive(Clone, serde::Deserialize)]
 pub struct ChapterSpan {
     pub chapter_index: usize,
     /// Folio MOSTRADO (display) de la 1ª hoja del span: romano en front matter,
@@ -749,6 +750,13 @@ pub struct ChapterSpan {
     /// capítulo de cuerpo. `None` = capítulo (o blank de capítulo). El llamador
     /// rinde los specials con `render_special_pdf` y los capítulos con `render_chapter_pdf`.
     pub special: Option<usize>,
+    /// `first_node` de cada hoja local del span, en orden. Parallelo a `page_count`:
+    /// `node_starts[i]` = nodo de flow (párrafo) que arranca la hoja local `i` dentro
+    /// del capítulo. PlumAi lo usa para mapear pg-N → flowNodeIdx del cap al que
+    /// pertenece y poder insertar `forcePageBreakBefore` en el corte. `[0]` para
+    /// specials y blanks de cabecera.
+    #[serde(default)]
+    pub node_starts: Vec<usize>,
 }
 
 // ===================== ÍNDICE (ToC) auto-generado =====================
@@ -2139,6 +2147,7 @@ fn flow_and_spans(
                 s.lead_blanks += 1;
             }
             s.page_count += 1;
+            s.node_starts.push(pl.first_node);
         } else {
             spans.push(ChapterSpan {
                 chapter_index: pl.chapter_index,
@@ -2147,6 +2156,7 @@ fn flow_and_spans(
                 page_count: 1,
                 special: pl.special,
                 lead_blanks: if pl.is_blank && pl.special.is_none() { 1 } else { 0 },
+                node_starts: vec![pl.first_node],
             });
         }
     }

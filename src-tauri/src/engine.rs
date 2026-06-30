@@ -81,6 +81,11 @@ pub struct PageLayout {
     pub special_ofs: usize,
     /// Espacio vertical sobrante al pie (ragged bottom) tras empujar viudas/huérfanas.
     pub bottom_gap: f32,
+    /// Índice del primer nodo de FLOW (párrafo) que arranca en esta hoja dentro del
+    /// capítulo al que pertenece (`chapter_index`). 0 en hojas sin flujo (specials y
+    /// blancos de cabecera / blancos de `start_on_recto`). PlumAi lo usa para mapear
+    /// cada hoja física al nodo de `forcePageBreakBefore` que cortaría el flujo ahí.
+    pub first_node: usize,
 }
 
 /// Empuja una página especial (front/back matter) a `pages`, con su blanca de
@@ -99,6 +104,7 @@ fn push_special(pages: &mut Vec<PageLayout>, physical: &mut usize, idx: usize, f
             special: None,
             special_ofs: 0,
             bottom_gap: 0.0,
+            first_node: 0,
         });
         *physical += 1;
     }
@@ -116,6 +122,7 @@ fn push_special(pages: &mut Vec<PageLayout>, physical: &mut usize, idx: usize, f
             special: Some(idx),
             special_ofs: ofs,
             bottom_gap: 0.0,
+            first_node: 0,
         });
         *physical += 1;
     }
@@ -1413,6 +1420,7 @@ impl Typesetter {
                     special: None,
                     special_ofs: 0,
                     bottom_gap: 0.0,
+                    first_node: 0,
                 });
                 physical += 1;
             }
@@ -1592,6 +1600,7 @@ impl Typesetter {
                     special: None,
                     special_ofs: 0,
                     bottom_gap,
+                    first_node: lines.first().map(|l| l.start.para).unwrap_or(0),
                 });
                 first_of_chapter = false;
 
